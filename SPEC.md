@@ -1,5 +1,7 @@
 # Swapted Protocol & SwaptedFS Specification (v0.1)
 
+**English** | [Русский](SPEC_RU.md)
+
 ## 1. SwaptedFS Disk Layout (512-byte sectors)
 - **Sector 16 & 17:** Primary & Backup Superblocks (`Magic: "SWPTFS01"`, `Version: 1`, `SHA3-256` integrity digest).
 - **Sector 18:** Sovereign Node Identity (`Magic: "2SWAPID"`, `node_id: u64`, `compute_credits: u64`, `tasks_completed: u64`, `SHA3-256`).
