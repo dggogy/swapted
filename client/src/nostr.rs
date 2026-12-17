@@ -1,7 +1,5 @@
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 
 static LAST_SEEN_SEED: AtomicU32 = AtomicU32::new(0);
 
@@ -25,30 +23,20 @@ pub unsafe fn solve_mining_task(seed: u32) -> (u32, u64) {
     (0, core::arch::x86_64::_rdtsc().saturating_sub(t0))
 }
 
-fn open_ntfy() -> Option<TcpStream> {
-    let addr = "ntfy.sh:80".to_socket_addrs().ok()?.next()?;
-    let s = TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).ok()?;
-    let _ = s.set_read_timeout(Some(Duration::from_millis(1200)));
-    let _ = s.set_write_timeout(Some(Duration::from_millis(1200)));
-    Some(s)
-}
-
 fn post_ntfy(msg: &str) -> bool {
-    let mut s = match open_ntfy() { Some(st) => st, None => return false };
-    let body = format!("{{\"topic\":\"swapted_barter_2133\",\"message\":\"{}\"}}", msg);
-    let req = format!(
-        "POST / HTTP/1.1\r\nHost: ntfy.sh\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    if s.write_all(req.as_bytes()).is_err() { return false; }
-    let mut rx = [0u8; 128];
-    let _ = s.read(&mut rx);
-    true
+    Command::new("curl")
+        .args(["-s", "-m", "3", "-d", msg, "https://ntfy.sh"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 pub fn ensure_connected(_node_id: u64) -> bool {
-    open_ntfy().is_some()
+    Command::new("curl")
+        .args(["-s", "-m", "3", "https://ntfy.sh"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 pub fn send_req(node_id: u64, seed: u32) -> bool {
@@ -59,11 +47,12 @@ pub fn send_req(node_id: u64, seed: u32) -> bool {
 
 pub fn poll_network(my_id: u64) -> Option<(u8, u64, u32, u32, u64)> {
     let short_id = (my_id % 89999) + 10000;
-    let mut s = open_ntfy()?;
-    let get = b"GET /swapted_barter_2133/raw?poll=1&since=15s HTTP/1.1\r\nHost: ntfy.sh\r\nConnection: close\r\n\r\n";
-    s.write_all(get).ok()?;
-    let mut text = String::new();
-    let _ = s.read_to_string(&mut text);
+    let out = Command::new("curl")
+        .args(["-s", "-m", "3", "https://ntfy.sh"])
+        .output()
+        .ok()?;
+    if !out.status.success() { return None; }
+    let text = String::from_utf8_lossy(&out.stdout);
 
     for line in text.lines() {
         let line = line.trim();
