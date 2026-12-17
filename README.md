@@ -1,18 +1,13 @@
-# Swapted OS v0.1 — Pocket Post-Quantum Compute Exchange
+# Swapted v0.1 — Pocket Post-Quantum Compute Exchange
 
 **English** | [Русский](README_RU.md)
 
-**Swapted** is an ultra-lightweight (40 MB) microkernel OS written in pure `no_std` Safe Rust. It turns any idle PC or USB flash drive into an air-gapped **Ring 3 WASM compute worker** where users earn compute credits and swap them for peer-to-peer processing power — with zero accounts, zero servers, and post-quantum cryptographic protection (`ML-KEM-768` + `ML-DSA-44` + `SHA3-256`).
+**Swapted** turns any PC or USB flash drive into a decentralized **WASM compute worker** where users earn compute units (**`1 SWAPT` = `250,000` verified CPU cycles**) and swap them for peer-to-peer processing power over **Nostr** — with zero accounts, zero servers, and a shared portable vault (`vault.img`).
 
-## Features
-- **1-Click Launch or USB Boot:** Run inside a window on Linux/Windows or flash onto any USB stick for bare-metal UEFI boot.
-- **Hardware-Isolated Sandbox:** Untrusted `.wasm` jobs execute strictly in Ring 3 (`CPL = 3`) with `SMEP`, `SMAP`, `W^X`, `NX-bit`, and Gas Guard.
-- **Sovereign Vault (`SwaptedFS`):** Dual superblocks + tamper-proof `SHA3-256` voucher chain persisted on disk.
-- **Direct P2P Compute Barter (`UDP :2133`):** Earn credits while idle and spend them to dispatch `.wasm` tasks across peers.
+## 1-Click Launch (No Installation, No Emulators)
+1. Download or copy the `release/` folder onto any PC or USB flash drive.
+2. **Windows:** Double-click **`release\swapted.exe`** (273 KB native app).
+3. **Linux:** Run **`./release/swapted-linux`** (315 KB native app).
+4. **Bare-Metal USB Boot (Maximum Hardware Isolation):** Flash `release/swapted-v0.1.img` to a USB drive (`sudo ./release/make_usb.sh /dev/sdX`) with UEFI `Secure Boot` disabled.
 
-## Quick Start
-- **Linux:** `cd release && ./start_linux.sh`
-- **Windows:** Double-click `release\start_windows.bat` (requires QEMU)
-- **USB Flash Drive:** `sudo ./release/make_usb.sh /dev/sdX` (with UEFI `Secure Boot` disabled)
-
-See [SPEC.md](SPEC.md) for the `SwaptedFS` disk layout and `UDP :2133` protocol details.
+All three editions share the exact same **`vault.img` (`SwaptedFS`)** ledger on your drive. See [SPEC.md](SPEC.md) for binary layout and benchmark details.
