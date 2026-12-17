@@ -95,7 +95,16 @@ mod platform {
             let mut fb = vec![0u32; WIN_W * WIN_H];
             let img = XCreateImage(dpy, XDefaultVisual(dpy, scr), XDefaultDepth(dpy, scr) as u32, 2, 0, fb.as_mut_ptr() as *mut c_char, WIN_W as u32, WIN_H as u32, 32, (WIN_W * 4) as i32);
 
+            let XPending = sym!("XPending", extern "C" fn(*mut c_void) -> c_int);
             loop {
+                if XPending(dpy) == 0 {
+                    if app.on_tick() {
+                        render(&mut fb, &app);
+                        XPutImage(dpy, win, gc, img, 0, 0, 0, 0, WIN_W as u32, WIN_H as u32);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    continue;
+                }
                 let mut ev: XEvent = core::mem::zeroed();
                 XNextEvent(dpy, &mut ev);
                 match ev.type_ {

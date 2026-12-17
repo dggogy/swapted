@@ -14,13 +14,32 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(stats: VaultStats) -> Self {
+        let online = nostr::ensure_connected(stats.node_id);
         Self {
             stats,
             lang_ru: true,
-            status: "ГОТОВО. СЕЙФ SWAPTEDFS ПОДКЛЮЧЁН.".to_string(),
+            status: if online { "ONLINE: MQTT БРОКЕР ПОДКЛЮЧЁН (ГОТОВ К ОБМЕНУ)".to_string() } else { "OFFLINE: ЛОКАЛЬНЫЙ СЕЙФ SWAPTEDFS".to_string() },
             status_ok: true,
             hover_btn: 0,
         }
+    }
+
+    pub fn on_tick(&mut self) -> bool {
+        if let Some((ev, peer, _seed, nonce, _cycles)) = nostr::poll_network(self.stats.node_id) {
+            if ev == 1 {
+                self.stats.credits += 10;
+                self.stats.tasks += 1;
+                save_vault(&self.stats);
+                self.status = format!("РЕШЕНА ЗАДАЧА #{}! KEY={} (+10 SWAPT)", peer % 100000, nonce);
+                self.status_ok = true;
+                return true;
+            } else if ev == 2 {
+                self.status = format!("ОТВЕТ ОТ УЗЛА #{}: KEY={} (ПРОВЕРЕНО!)", peer % 100000, nonce);
+                self.status_ok = true;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn on_mouse_move(&mut self, x: i32, y: i32) {
@@ -38,38 +57,31 @@ impl AppState {
     pub fn on_click(&mut self, x: i32, y: i32) {
         self.on_mouse_move(x, y);
         if self.hover_btn == 1 {
-            let net_job = nostr::nostr_roundtrip(false, &[]);
-            let wasm_ref: &[u8] = match &net_job {
-                Some(b) => b.as_slice(),
-                None => wasm_rt::DEFAULT_WASM_CAPSULE,
-            };
-            let (ans, cycles) = wasm_rt::execute_wasm_sandbox(wasm_ref);
-            if ans > 0 {
-                let reward = (cycles / 250_000).clamp(5, 50);
+            let seed = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(2133)) | 1;
+            let (nonce, cycles) = unsafe { nostr::solve_mining_task(seed) };
+            if nonce > 0 {
+                let reward = (cycles / 250_000).clamp(5, 25);
                 self.stats.credits += reward;
                 self.stats.tasks += 1;
                 save_vault(&self.stats);
-                self.status = if net_job.is_some() {
-                    format!("NOSTR WASM: ANS={} | {} CYCLES (+{} SWAPT)", ans, cycles, reward)
-                } else {
-                    format!("RING-3 WASM: ANS={} | {} CYCLES (+{} SWAPT)", ans, cycles, reward)
-                };
+                self.status = format!("ЛОКАЛЬНЫЙ ПОИСК: KEY={} | +{} SWAPT", nonce, reward);
                 self.status_ok = true;
             }
         } else if self.hover_btn == 2 {
             if self.stats.credits >= 10 {
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(0xA5A51337);
                 self.stats.credits -= 10;
                 self.stats.tasks += 1;
                 save_vault(&self.stats);
-                let sent = nostr::nostr_roundtrip(true, wasm_rt::DEFAULT_WASM_CAPSULE).is_some();
+                let sent = nostr::send_req(self.stats.node_id, seed);
                 self.status = if sent {
-                    "ОПУБЛИКОВАНО В NOSTR (-10 SWAPT): ОЖИДАЕМ УЗЕЛ".to_string()
+                    format!("ЗАКАЗ #{} ОТПРАВЛЕН (-10 SWAPT): ЖДЁМ ОТВЕТ", seed % 100000)
                 } else {
-                    "СПИСАНО -10 SWAPT (ОФФЛАЙН-ЧЕК СОХРАНЁН)".to_string()
+                    "СПИСАНО -10 SWAPT (ОФФЛАЙН-ЧЕК)".to_string()
                 };
                 self.status_ok = true;
             } else {
-                self.status = "НЕДОСТАТОЧНО SWAPT (НАЖМИТЕ КНОПКУ ВЫШЕ)".to_string();
+                self.status = "НЕДОСТАТОЧНО SWAPT".to_string();
                 self.status_ok = false;
             }
         } else if self.hover_btn == 3 {
