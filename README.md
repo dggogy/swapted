@@ -1,5 +1,7 @@
 # Swapted OS v0.1 — Pocket Post-Quantum Compute Exchange
 
+**English** | [Русский](README_RU.md)
+
 **Swapted** is an ultra-lightweight (40 MB) microkernel OS written in pure `no_std` Safe Rust. It turns any idle PC or USB flash drive into an air-gapped **Ring 3 WASM compute worker** where users earn compute credits and swap them for peer-to-peer processing power — with zero accounts, zero servers, and post-quantum cryptographic protection (`ML-KEM-768` + `ML-DSA-44` + `SHA3-256`).
 
 ## Features
