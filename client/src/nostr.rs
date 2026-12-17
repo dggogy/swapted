@@ -25,7 +25,7 @@ pub unsafe fn solve_mining_task(seed: u32) -> (u32, u64) {
 
 fn post_ntfy(msg: &str) -> bool {
     Command::new("curl")
-        .args(["-s", "-m", "3", "-d", msg, "https://ntfy.sh"])
+        .args(["-s", "-m", "3", "-d", msg, "https://ntfy.sh/swapted_barter_2133"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -33,7 +33,7 @@ fn post_ntfy(msg: &str) -> bool {
 
 pub fn ensure_connected(_node_id: u64) -> bool {
     Command::new("curl")
-        .args(["-s", "-m", "3", "https://ntfy.sh"])
+        .args(["-s", "-m", "3", "https://ntfy.sh/swapted_barter_2133/raw?poll=1&since=20s"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -48,7 +48,7 @@ pub fn send_req(node_id: u64, seed: u32) -> bool {
 pub fn poll_network(my_id: u64) -> Option<(u8, u64, u32, u32, u64)> {
     let short_id = (my_id % 89999) + 10000;
     let out = Command::new("curl")
-        .args(["-s", "-m", "3", "https://ntfy.sh"])
+        .args(["-s", "-m", "3", "https://ntfy.sh/swapted_barter_2133/raw?poll=1&since=20s"])
         .output()
         .ok()?;
     if !out.status.success() { return None; }
