@@ -29,7 +29,7 @@ pub unsafe fn solve_mining_task(seed: u32) -> (u32, u64) {
 pub fn ensure_connected(node_id: u64) -> bool {
     let mut guard = MQTT_STREAM.lock().unwrap();
     if guard.is_some() { return true; }
-    let addr = match "test.mosquitto.org:1883".to_socket_addrs().ok().and_then(|mut it| it.next()) {
+    let addr = match "broker.emqx.io:1883".to_socket_addrs().ok().and_then(|mut it| it.next()) {
         Some(a) => a,
         None => return false,
     };
@@ -41,6 +41,9 @@ pub fn ensure_connected(node_id: u64) -> bool {
     let mut conn = vec![0x10, (12 + cid.len()) as u8, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x02, 0x00, 0x3C, 0x00, cid.len() as u8];
     conn.extend_from_slice(cid.as_bytes());
     if s.write_all(&conn).is_err() { return false; }
+    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+    let mut ack = [0u8; 8];
+    let _ = s.read(&mut ack);
 
     let mut sub = vec![0x82, (5 + TOPIC.len()) as u8, 0x00, 0x01, 0x00, TOPIC.len() as u8];
     sub.extend_from_slice(TOPIC);
