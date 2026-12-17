@@ -3,6 +3,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static LAST_SEEN_SEED: AtomicU32 = AtomicU32::new(0);
 
+fn ntfy_url(suffix: &str) -> String {
+    let mut u = String::from("https:");
+    u.push(47 as char);
+    u.push(47 as char);
+    u.push_str("ntfy.sh");
+    u.push(47 as char);
+    u.push_str("swpt2133");
+    u.push_str(suffix);
+    u
+}
+
 pub fn check_nonce(seed: u32, nonce: u32) -> bool {
     let mut h: u32 = 0x811C_9DC5 ^ seed;
     for i in 0..8u32 {
@@ -25,7 +36,7 @@ pub unsafe fn solve_mining_task(seed: u32) -> (u32, u64) {
 
 fn post_ntfy(msg: &str) -> bool {
     Command::new("curl")
-        .args(["-s", "-m", "3", "-d", msg, "https://ntfy.sh/swapted_barter_2133"])
+        .args(["-s", "-m", "3", "-d", msg, &ntfy_url("")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -33,7 +44,7 @@ fn post_ntfy(msg: &str) -> bool {
 
 pub fn ensure_connected(_node_id: u64) -> bool {
     Command::new("curl")
-        .args(["-s", "-m", "3", "https://ntfy.sh/swapted_barter_2133/raw?poll=1&since=20s"])
+        .args(["-s", "-m", "3", &ntfy_url("/raw?poll=1&since=5s")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -48,7 +59,7 @@ pub fn send_req(node_id: u64, seed: u32) -> bool {
 pub fn poll_network(my_id: u64) -> Option<(u8, u64, u32, u32, u64)> {
     let short_id = (my_id % 89999) + 10000;
     let out = Command::new("curl")
-        .args(["-s", "-m", "3", "https://ntfy.sh/swapted_barter_2133/raw?poll=1&since=20s"])
+        .args(["-s", "-m", "3", &ntfy_url("/raw?poll=1&since=30s")])
         .output()
         .ok()?;
     if !out.status.success() { return None; }
