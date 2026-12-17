@@ -12,3 +12,11 @@ Every Swapted datagram begins with a 13-byte header:
 - `4`: Packet Type (`0x01` = Message, `0x02` = Delivery ACK, `0x03` = Ring 3 WASM Work Capsule)
 - `5..13`: `msg_id` (`u64` little-endian)
 - `13..`: Payload (UTF-8 message or binary `.wasm` module starting with `\0asm\x01\x00\x00\x00`)
+
+## 3. Unit of Compute Labor (`1 SWAPT`) & Benchmark Record
+- **Standard Unit:** `1 SWAPT` = `250,000` verified hardware CPU cycles (`RDTSC`) executed inside the isolated Ring 3 (`CPL = 3`) WebAssembly sandbox.
+- **Reference Benchmark (v0.1):**
+  - Workload: 20,000-iteration deterministic state-transition & modular hash loop (`work_capsule`).
+  - Verified Output (`exit_code`): `1075613709`
+  - Measured Hardware Cost: `3,396,116 CPU cycles` (`~1.1 ms` on 3.0 GHz x86_64)
+  - Minted Reward: `13 SWAPT` (recorded in `SwaptedFS` `SHA3-256` voucher chain).
