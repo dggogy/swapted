@@ -1,3 +1,5 @@
+**Language:** English | [Русский](SPEC.ru.md)
+
 # Swapted Protocol & SwaptedFS Specification (v0.1)
 
 **English** | [Русский](SPEC_RU.md)
