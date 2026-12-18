@@ -113,6 +113,7 @@ pub extern "system" fn mainCRTStartup() -> ! {
     unsafe {
         let fb = VirtualAlloc(0, WIN_W * WIN_H * 4, 0x3000, 0x04);
         let mut ui = UiState::new(load_vault());
+        vault_win::connect_mqtt(&mut ui.stats);
         UI_PTR = &mut ui;
         FB_PTR = fb;
 
