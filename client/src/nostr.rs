@@ -36,7 +36,7 @@ pub unsafe fn solve_mining_task(seed: u32) -> (u32, u64) {
 
 fn post_ntfy(msg: &str) -> bool {
     Command::new("curl")
-        .args(["-s", "-m", "3", "--data-raw", msg, &ntfy_url("")])
+        .args(["-s", "-m", "3", "-H", "Content-Type: text/plain", "--data-raw", msg, &ntfy_url("")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
