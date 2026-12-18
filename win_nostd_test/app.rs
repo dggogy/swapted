@@ -77,7 +77,8 @@ extern "system" fn wnd_proc(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isiz
                 }
                 0
             }
-            0x0201 => {
+            0x0102 => { if !UI_PTR.is_null() { (*UI_PTR).on_char(wp as u8); InvalidateRect(hwnd, core::ptr::null(), 0); } 0 }
+        0x0201 => {
                 if !UI_PTR.is_null() {
                     (*UI_PTR).on_click((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
                     InvalidateRect(hwnd, core::ptr::null(), 0);

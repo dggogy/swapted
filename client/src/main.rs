@@ -89,7 +89,8 @@ mod platform {
             XStoreName(dpy, win, b"Swapted Compute Exchange v0.1\0".as_ptr() as *const c_char);
             let mut wm_del = XInternAtom(dpy, b"WM_DELETE_WINDOW\0".as_ptr() as *const c_char, 0);
             XSetWMProtocols(dpy, win, &mut wm_del, 1);
-            XSelectInput(dpy, win, (1 << 15) | (1 << 2) | (1 << 6));
+            XSelectInput(dpy, win, (1 << 15) | (1 << 2) | (1 << 6) | (1 << 0));
+            let XLookupString = sym!("XLookupString", extern "C" fn(*mut XEvent, *mut c_char, c_int, *mut usize, *mut c_void) -> c_int);
             XMapWindow(dpy, win);
             let gc = XCreateGC(dpy, win, 0, core::ptr::null_mut());
             let mut fb = vec![0u32; WIN_W * WIN_H];
@@ -109,6 +110,7 @@ mod platform {
                 match ev.type_ {
                     12 => { render(&mut fb, &app); XPutImage(dpy, win, gc, img, 0, 0, 0, 0, WIN_W as u32, WIN_H as u32); }
                     6 => { let p = ev.pad.as_ptr() as *const c_int; app.on_mouse_move(*p.add(16), *p.add(17)); render(&mut fb, &app); XPutImage(dpy, win, gc, img, 0, 0, 0, 0, WIN_W as u32, WIN_H as u32); }
+                    2 => { let mut b = [0i8; 8]; let mut ks = 0usize; let n = XLookupString(&mut ev, b.as_mut_ptr(), 8, &mut ks, core::ptr::null_mut()); if n > 0 { app.on_key(b[0] as u8 as char); render(&mut fb, &app); XPutImage(dpy, win, gc, img, 0, 0, 0, 0, WIN_W as u32, WIN_H as u32); } }
                     4 => { let p = ev.pad.as_ptr() as *const c_int; app.on_click(*p.add(16), *p.add(17)); render(&mut fb, &app); XPutImage(dpy, win, gc, img, 0, 0, 0, 0, WIN_W as u32, WIN_H as u32); }
                     33 => break,
                     _ => {}

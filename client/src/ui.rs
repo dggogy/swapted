@@ -2,11 +2,12 @@ use crate::nostr;
 use crate::vault::{save_vault, VaultStats};
 
 pub const WIN_W: usize = 640;
-pub const WIN_H: usize = 510;
+pub const WIN_H: usize = 560;
 
 pub struct AppState {
     pub stats: VaultStats,
     pub online: bool,
+    pub prompt: String,
     pub log: [String; 3],
     pub status_ok: bool,
     pub hover_btn: u8,
@@ -19,10 +20,11 @@ impl AppState {
         Self {
             stats,
             online,
+            prompt: "WHAT IS RUST NOSTD IN 5 WORDS?".to_string(),
             log: [
-                format!("NODE #{} ONLINE (GLOBAL RELAY ACTIVE)", short_id),
-                "WAITING FOR P2P BARTER EVENTS...".to_string(),
-                "PRESS DISPATCH OR WAIT FOR PEER REQUEST".to_string(),
+                format!("NODE #{} ONLINE (MULTI-RELAY STREAM + OLLAMA READY)", short_id),
+                "TYPE PROMPT BELOW OR CLICK BUTTON TO BARTER COMPUTE".to_string(),
+                "LIGHT TASKS EARN +10 SWAPT | AI TASKS COST -10 SWAPT".to_string(),
             ],
             status_ok: true,
             hover_btn: 0,
@@ -35,32 +37,60 @@ impl AppState {
         self.log[0] = entry;
     }
 
+    pub fn on_key(&mut self, ch: char) {
+        if ch == '\x08' || ch == '\x7f' {
+            self.prompt.pop();
+        } else if ch == '\r' || ch == '\n' {
+            self.dispatch_ai();
+        } else if (ch.is_ascii_graphic() || ch == ' ') && self.prompt.len() < 48 {
+            self.prompt.push(ch.to_ascii_uppercase());
+        }
+    }
+
+    pub fn dispatch_ai(&mut self) {
+        if self.prompt.trim().is_empty() { return; }
+        if self.stats.credits >= 10 {
+            let req_id = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(777)) | 1;
+            self.stats.credits -= 10;
+            self.stats.tasks += 1;
+            save_vault(&self.stats);
+            let sent = nostr::send_ai_req(self.stats.node_id, req_id, &self.prompt);
+            self.push_log(if sent { format!("[AI-OUT] SENT: {} (-10 SWAPT)", self.prompt) } else { "[ERR] RELAYS UNREACHABLE".to_string() });
+            self.status_ok = sent;
+        } else {
+            self.push_log("[WARN] NEED 10 SWAPT (CLICK GREEN BUTTON TO MINE)".to_string());
+            self.status_ok = false;
+        }
+    }
+
     pub fn on_tick(&mut self) -> bool {
-        if let Some((ev, peer, seed, nonce, cycles)) = nostr::poll_network(self.stats.node_id) {
+        if let Some((ev, peer, _seed, nonce, cycles, text)) = nostr::poll_network(self.stats.node_id) {
             if ev == 1 {
                 self.stats.credits += 10;
                 self.stats.tasks += 1;
                 save_vault(&self.stats);
-                self.push_log(format!(
-                    "[IN] SOLVED FOR PEER #{} | SEED={} -> KEY={} (+10 SWAPT, {}K CYC)",
-                    peer, seed % 100000, nonce, cycles / 1000
-                ));
-                self.status_ok = true;
-                return true;
+                self.push_log(format!("[IN-POW] SOLVED FOR #{} KEY={} (+10 SWAPT, {}K CYC)", peer, nonce, cycles / 1000));
             } else if ev == 2 {
-                self.push_log(format!(
-                    "[OUT-OK] VERIFIED ANSWER FROM PEER #{} | KEY={} (PROOF VALID)",
-                    peer, nonce
-                ));
-                self.status_ok = true;
-                return true;
+                self.push_log(format!("[OUT-OK] POW VERIFIED BY #{} KEY={}", peer, nonce));
+            } else if ev == 3 {
+                self.stats.credits += 10;
+                self.stats.tasks += 1;
+                save_vault(&self.stats);
+                self.push_log(format!("[AI-EARN +10] FOR #{}: {}", peer, text));
+            } else if ev == 4 {
+                self.push_log(format!("[AI-ANS #{}] {}", peer, text));
             }
+            self.status_ok = true;
+            return true;
         }
         false
     }
 
     pub fn on_mouse_move(&mut self, x: i32, y: i32) {
-        self.hover_btn = if in_rect(x, y, 72, 232, 496, 48) { 1 } else if in_rect(x, y, 72, 292, 496, 48) { 2 } else { 0 };
+        self.hover_btn = if in_rect(x, y, 56, 218, 252, 42) { 1 }
+            else if in_rect(x, y, 332, 218, 252, 42) { 2 }
+            else if in_rect(x, y, 56, 326, 528, 42) { 3 }
+            else { 0 };
     }
 
     pub fn on_click(&mut self, x: i32, y: i32) {
@@ -73,7 +103,7 @@ impl AppState {
                 self.stats.credits += reward;
                 self.stats.tasks += 1;
                 save_vault(&self.stats);
-                self.push_log(format!("[LOCAL] MINED KEY={} ({}K CYC) -> +{} SWAPT", nonce, cycles / 1000, reward));
+                self.push_log(format!("[LOCAL] MINED KEY={} (+{} SWAPT)", nonce, reward));
                 self.status_ok = true;
             }
         } else if self.hover_btn == 2 {
@@ -82,17 +112,15 @@ impl AppState {
                 self.stats.credits -= 10;
                 self.stats.tasks += 1;
                 save_vault(&self.stats);
-                let sent = nostr::send_req(self.stats.node_id, seed);
-                if sent {
-                    self.push_log(format!("[OUT] SENT SEED={} (-10 SWAPT) -> AWAITING REMOTE PEER...", seed % 100000));
-                } else {
-                    self.push_log("[ERR] NETWORK UNREACHABLE (SAVED OFFLINE VOUCHER)".to_string());
+                if nostr::send_req(self.stats.node_id, seed) {
+                    self.push_log(format!("[POW-OUT] SENT SEED={} (-10 SWAPT)", seed % 100000));
                 }
-                self.status_ok = sent;
             } else {
                 self.push_log("[WARN] INSUFFICIENT SWAPT BALANCE".to_string());
                 self.status_ok = false;
             }
+        } else if self.hover_btn == 3 {
+            self.dispatch_ai();
         }
     }
 }
@@ -115,18 +143,19 @@ fn glyph(ch: char) -> [u8; 8] {
         'K' => [0x66,0x6C,0x78,0x70,0x78,0x6C,0x66,0x00], 'L' => [0x60,0x60,0x60,0x60,0x60,0x60,0x7E,0x00],
         'M' => [0x63,0x77,0x7F,0x6B,0x63,0x63,0x63,0x00], 'N' => [0x66,0x76,0x7E,0x7E,0x6E,0x66,0x66,0x00],
         'O' | '0' => [0x3C,0x66,0x66,0x66,0x66,0x66,0x3C,0x00], 'P' => [0x7C,0x66,0x66,0x7C,0x60,0x60,0x60,0x00],
-        'R' => [0x7C,0x66,0x66,0x7C,0x6C,0x66,0x66,0x00], 'S' => [0x3C,0x66,0x60,0x3C,0x06,0x66,0x3C,0x00],
-        'T' => [0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x00], 'U' => [0x66,0x66,0x66,0x66,0x66,0x66,0x3C,0x00],
-        'V' => [0x66,0x66,0x66,0x66,0x66,0x3C,0x18,0x00], 'W' => [0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00],
-        'X' => [0x66,0x66,0x3C,0x18,0x3C,0x66,0x66,0x00], 'Y' => [0x66,0x66,0x66,0x3C,0x18,0x18,0x18,0x00],
-        'Z' => [0x7E,0x06,0x0C,0x18,0x30,0x60,0x7E,0x00], '1' => [0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00],
-        '2' => [0x3C,0x66,0x06,0x0C,0x18,0x30,0x7E,0x00], '3' => [0x3C,0x66,0x06,0x1C,0x06,0x66,0x3C,0x00],
-        '4' => [0x0C,0x1C,0x3C,0x6C,0x7E,0x0C,0x0C,0x00], '5' => [0x7E,0x60,0x7C,0x06,0x06,0x66,0x3C,0x00],
-        '6' => [0x3C,0x60,0x7C,0x66,0x66,0x66,0x3C,0x00], '7' => [0x7E,0x06,0x0C,0x18,0x30,0x30,0x30,0x00],
-        '8' => [0x3C,0x66,0x66,0x3C,0x66,0x66,0x3C,0x00], '9' => [0x3C,0x66,0x66,0x3E,0x06,0x66,0x3C,0x00],
-        ':' => [0x00,0x18,0x18,0x00,0x18,0x18,0x00,0x00], '.' => [0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00],
-        '-' => [0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00], '+' => [0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00],
-        '=' => [0x00,0x00,0x7E,0x00,0x7E,0x00,0x00,0x00], '!' => [0x18,0x18,0x18,0x18,0x18,0x00,0x18,0x00],
+        'Q' => [0x3C,0x66,0x66,0x66,0x6E,0x3C,0x06,0x00], 'R' => [0x7C,0x66,0x66,0x7C,0x6C,0x66,0x66,0x00],
+        'S' => [0x3C,0x66,0x60,0x3C,0x06,0x66,0x3C,0x00], 'T' => [0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x00],
+        'U' => [0x66,0x66,0x66,0x66,0x66,0x66,0x3C,0x00], 'V' => [0x66,0x66,0x66,0x66,0x66,0x3C,0x18,0x00],
+        'W' => [0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00], 'X' => [0x66,0x66,0x3C,0x18,0x3C,0x66,0x66,0x00],
+        'Y' => [0x66,0x66,0x66,0x3C,0x18,0x18,0x18,0x00], 'Z' => [0x7E,0x06,0x0C,0x18,0x30,0x60,0x7E,0x00],
+        '1' => [0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00], '2' => [0x3C,0x66,0x06,0x0C,0x18,0x30,0x7E,0x00],
+        '3' => [0x3C,0x66,0x06,0x1C,0x06,0x66,0x3C,0x00], '4' => [0x0C,0x1C,0x3C,0x6C,0x7E,0x0C,0x0C,0x00],
+        '5' => [0x7E,0x60,0x7C,0x06,0x06,0x66,0x3C,0x00], '6' => [0x3C,0x60,0x7C,0x66,0x66,0x66,0x3C,0x00],
+        '7' => [0x7E,0x06,0x0C,0x18,0x30,0x30,0x30,0x00], '8' => [0x3C,0x66,0x66,0x3C,0x66,0x66,0x3C,0x00],
+        '9' => [0x3C,0x66,0x66,0x3E,0x06,0x66,0x3C,0x00], ':' => [0x00,0x18,0x18,0x00,0x18,0x18,0x00,0x00],
+        '.' => [0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00], '-' => [0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00],
+        '+' => [0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00], '=' => [0x00,0x00,0x7E,0x00,0x7E,0x00,0x00,0x00],
+        '!' => [0x18,0x18,0x18,0x18,0x18,0x00,0x18,0x00], '?' => [0x3C,0x66,0x06,0x0C,0x18,0x00,0x18,0x00],
         '(' => [0x0C,0x18,0x30,0x30,0x30,0x18,0x0C,0x00], ')' => [0x30,0x18,0x0C,0x0C,0x0C,0x18,0x30,0x00],
         '[' => [0x3C,0x30,0x30,0x30,0x30,0x30,0x3C,0x00], ']' => [0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00],
         '|' => [0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x00], '#' => [0x36,0x36,0x7F,0x36,0x7F,0x36,0x36,0x00],
@@ -145,29 +174,27 @@ pub fn render(fb: &mut [u32], app: &AppState) {
     fill_rect(fb, 0, 0, WIN_W as i32, WIN_H as i32, 0x00090D16);
     fill_rect(fb, 0, 0, WIN_W as i32, 34, 0x000F1522);
     fill_rect(fb, 18, 12, 10, 10, if app.online { 0x0010B981 } else { 0x00F59E0B });
-    draw_str(fb, 36, 13, if app.online { "SWAPTED LINUX NODE | GLOBAL P2P LEDGER" } else { "SWAPTED LINUX NODE | OFFLINE" }, 0x00F8FAFC, 1);
-
-    fill_rect(fb, 32, 48, 576, 444, 0x00131A29); stroke_rect(fb, 32, 48, 576, 444, 0x00263248);
-    draw_str(fb, 56, 66, "DECENTRALIZED COMPUTE BARTER (LINUX PEER)", 0x00F8FAFC, 1);
-
-    fill_rect(fb, 56, 94, 252, 118, 0x000D131F); stroke_rect(fb, 56, 94, 252, 118, 0x001E293B);
-    draw_str(fb, 72, 110, "BALANCE (SWAPT)", 0x0094A3B8, 1);
-    draw_str(fb, 72, 144, &app.stats.credits.to_string(), 0x0010B981, 3);
-
-    fill_rect(fb, 332, 94, 252, 118, 0x000D131F); stroke_rect(fb, 332, 94, 252, 118, 0x001E293B);
-    draw_str(fb, 348, 110, "VERIFIED PROOFS", 0x0094A3B8, 1);
-    draw_str(fb, 348, 138, &app.stats.tasks.to_string(), 0x0038BDF8, 2);
-    draw_str(fb, 348, 180, &format!("YOUR NODE ID: #{}", (app.stats.node_id % 89999) + 10000), 0x00F8FAFC, 1);
-
-    fill_rect(fb, 72, 232, 496, 48, if app.hover_btn == 1 { 0x00059669 } else { 0x0010B981 });
-    draw_str(fb, 185, 252, "SOLVE LOCAL CRYPTO PROOF (+SWAPT)", 0x00FFFFFF, 1);
-
-    fill_rect(fb, 72, 292, 496, 48, if app.hover_btn == 2 { 0x004F46E5 } else { 0x006366F1 });
-    draw_str(fb, 165, 312, "DISPATCH REAL SEARCH TO PEER (-10 SWAPT)", 0x00FFFFFF, 1);
-
-    fill_rect(fb, 56, 356, 528, 118, 0x00090D16); stroke_rect(fb, 56, 356, 528, 118, 0x001E293B);
-    draw_str(fb, 70, 368, "LIVE P2P TRANSACTION AUDIT LOG:", 0x0064748B, 1);
-    draw_str(fb, 70, 392, &app.log[0], 0x0010B981, 1);
-    draw_str(fb, 70, 418, &app.log[1], 0x0038BDF8, 1);
-    draw_str(fb, 70, 444, &app.log[2], 0x0094A3B8, 1);
+    draw_str(fb, 36, 13, "SWAPTED LINUX NODE | MULTI-RELAY P2P AI BARTER", 0x00F8FAFC, 1);
+    fill_rect(fb, 32, 48, 576, 496, 0x00131A29); stroke_rect(fb, 32, 48, 576, 496, 0x00263248);
+    draw_str(fb, 56, 64, "DECENTRALIZED AI & COMPUTE BARTER (LINUX PEER)", 0x00F8FAFC, 1);
+    fill_rect(fb, 56, 88, 252, 112, 0x000D131F); stroke_rect(fb, 56, 88, 252, 112, 0x001E293B);
+    draw_str(fb, 72, 102, "BALANCE (SWAPT)", 0x0094A3B8, 1);
+    draw_str(fb, 72, 136, &app.stats.credits.to_string(), 0x0010B981, 3);
+    fill_rect(fb, 332, 88, 252, 112, 0x000D131F); stroke_rect(fb, 332, 88, 252, 112, 0x001E293B);
+    draw_str(fb, 348, 102, "VERIFIED TASKS", 0x0094A3B8, 1);
+    draw_str(fb, 348, 130, &app.stats.tasks.to_string(), 0x0038BDF8, 2);
+    draw_str(fb, 348, 172, &format!("YOUR NODE ID: #{}", (app.stats.node_id % 89999) + 10000), 0x00F8FAFC, 1);
+    fill_rect(fb, 56, 218, 252, 42, if app.hover_btn == 1 { 0x00059669 } else { 0x0010B981 });
+    draw_str(fb, 84, 235, "MINE PROOF (+SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 332, 218, 252, 42, if app.hover_btn == 2 { 0x000284C7 } else { 0x000EA5E9 });
+    draw_str(fb, 362, 235, "SEND POW (-10 SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 56, 274, 528, 38, 0x00090D16); stroke_rect(fb, 56, 274, 528, 38, 0x006366F1);
+    draw_str(fb, 68, 289, &format!("PROMPT: {}_", app.prompt), 0x00F8FAFC, 1);
+    fill_rect(fb, 56, 326, 528, 42, if app.hover_btn == 3 { 0x004F46E5 } else { 0x006366F1 });
+    draw_str(fb, 188, 343, "ASK REMOTE AI PEER (-10 SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 56, 384, 528, 140, 0x00090D16); stroke_rect(fb, 56, 384, 528, 140, 0x001E293B);
+    draw_str(fb, 70, 396, "LIVE P2P AI & TRANSACTION AUDIT LOG:", 0x0064748B, 1);
+    draw_str(fb, 70, 422, &app.log[0], 0x0010B981, 1);
+    draw_str(fb, 70, 454, &app.log[1], 0x0038BDF8, 1);
+    draw_str(fb, 70, 486, &app.log[2], 0x0094A3B8, 1);
 }
