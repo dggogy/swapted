@@ -1,7 +1,11 @@
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 static LAST_SEEN_SEED: AtomicU32 = AtomicU32::new(0);
+static STREAM_STARTED: AtomicU32 = AtomicU32::new(0);
+static EVENTS: Mutex<Vec<(u8, u64, u32, u32, u64)>> = Mutex::new(Vec::new());
 
 fn ntfy_url(suffix: &str) -> String {
     let mut u = String::from("https:");
@@ -36,18 +40,59 @@ pub unsafe fn solve_mining_task(seed: u32) -> (u32, u64) {
 
 fn post_ntfy(msg: &str) -> bool {
     Command::new("curl")
-        .args(["-s", "-m", "3", "-H", "Content-Type: text/plain", "--data-raw", msg, &ntfy_url("")])
+        .args(["-s", "-m", "4", "-H", "Content-Type: text/plain", "--data-raw", msg, &ntfy_url("")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
-pub fn ensure_connected(_node_id: u64) -> bool {
-    Command::new("curl")
-        .args(["-s", "-m", "3", &ntfy_url("/raw?poll=1&since=5s")])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+pub fn ensure_connected(node_id: u64) -> bool {
+    if STREAM_STARTED.swap(1, Ordering::SeqCst) == 0 {
+        let short_id = (node_id % 89999) + 10000;
+        std::thread::spawn(move || loop {
+            if let Ok(mut child) = Command::new("curl")
+                .args(["-sN", &ntfy_url("/raw?since=10s")])
+                .stdout(Stdio::piped())
+                .spawn()
+            {
+                if let Some(stdout) = child.stdout.take() {
+                    for line in BufReader::new(stdout).lines().flatten() {
+                        let line = line.trim();
+                        if let Some(rest) = line.strip_prefix("REQ:") {
+                            let p: Vec<&str> = rest.split(':').collect();
+                            if p.len() == 2 {
+                                if let (Ok(sender), Ok(seed)) = (p[0].parse::<u64>(), p[1].parse::<u32>()) {
+                                    if sender != short_id && seed != 0 && seed != LAST_SEEN_SEED.load(Ordering::SeqCst) {
+                                        LAST_SEEN_SEED.store(seed, Ordering::SeqCst);
+                                        let (nonce, cycles) = unsafe { solve_mining_task(seed) };
+                                        if nonce != 0 {
+                                            post_ntfy(&format!("ANS:{}:{}:{}:{}", sender, short_id, seed, nonce));
+                                            EVENTS.lock().unwrap().push((1, sender, seed, nonce, cycles));
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(rest) = line.strip_prefix("ANS:") {
+                            let p: Vec<&str> = rest.split(':').collect();
+                            if p.len() == 4 {
+                                if let (Ok(target), Ok(worker), Ok(seed), Ok(nonce)) = (
+                                    p[0].parse::<u64>(), p[1].parse::<u64>(), p[2].parse::<u32>(), p[3].parse::<u32>()
+                                ) {
+                                    if target == short_id && worker != short_id && seed == LAST_SEEN_SEED.load(Ordering::SeqCst) && check_nonce(seed, nonce) {
+                                        LAST_SEEN_SEED.store(0, Ordering::SeqCst);
+                                        EVENTS.lock().unwrap().push((2, worker, seed, nonce, 0));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = child.wait();
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        });
+    }
+    true
 }
 
 pub fn send_req(node_id: u64, seed: u32) -> bool {
@@ -57,46 +102,7 @@ pub fn send_req(node_id: u64, seed: u32) -> bool {
 }
 
 pub fn poll_network(my_id: u64) -> Option<(u8, u64, u32, u32, u64)> {
-    let short_id = (my_id % 89999) + 10000;
-    let out = Command::new("curl")
-        .args(["-s", "-m", "3", &ntfy_url("/raw?poll=1&since=12s")])
-        .output()
-        .ok()?;
-    if !out.status.success() { return None; }
-    let text = String::from_utf8_lossy(&out.stdout);
-
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("REQ:") {
-            let parts: Vec<&str> = rest.split(':').collect();
-            if parts.len() == 2 {
-                if let (Ok(sender), Ok(seed)) = (parts[0].parse::<u64>(), parts[1].parse::<u32>()) {
-                    if sender != short_id && seed != 0 && seed != LAST_SEEN_SEED.load(Ordering::SeqCst) {
-                        LAST_SEEN_SEED.store(seed, Ordering::SeqCst);
-                        let (nonce, cycles) = unsafe { solve_mining_task(seed) };
-                        if nonce != 0 {
-                            post_ntfy(&format!("ANS:{}:{}:{}:{}", sender, short_id, seed, nonce));
-                            return Some((1, sender, seed, nonce, cycles));
-                        }
-                    }
-                }
-            }
-        } else if let Some(rest) = line.strip_prefix("ANS:") {
-            let parts: Vec<&str> = rest.split(':').collect();
-            if parts.len() == 4 {
-                if let (Ok(target), Ok(worker), Ok(seed), Ok(nonce)) = (
-                    parts[0].parse::<u64>(),
-                    parts[1].parse::<u64>(),
-                    parts[2].parse::<u32>(),
-                    parts[3].parse::<u32>(),
-                ) {
-                    if target == short_id && worker != short_id && seed == LAST_SEEN_SEED.load(Ordering::SeqCst) && check_nonce(seed, nonce) {
-                        LAST_SEEN_SEED.store(0, Ordering::SeqCst);
-                        return Some((2, worker, seed, nonce, 0));
-                    }
-                }
-            }
-        }
-    }
-    None
+    ensure_connected(my_id);
+    let mut q = EVENTS.lock().unwrap();
+    if q.is_empty() { None } else { Some(q.remove(0)) }
 }
