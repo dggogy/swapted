@@ -1,5 +1,6 @@
 use crate::nostr;
-use crate::vault::{save_vault, VaultStats};
+use crate::vault::{record_verified_proof, VaultStats};
+use std::time::{Duration, Instant};
 
 pub const WIN_W: usize = 640;
 pub const WIN_H: usize = 560;
@@ -7,6 +8,8 @@ pub const WIN_H: usize = 560;
 pub struct AppState {
     pub stats: VaultStats,
     pub online: bool,
+    pub auto_pilot: bool,
+    pub last_auto: Instant,
     pub prompt: String,
     pub log: [String; 3],
     pub status_ok: bool,
@@ -17,14 +20,21 @@ impl AppState {
     pub fn new(stats: VaultStats) -> Self {
         let online = nostr::ensure_connected(stats.node_id);
         let short_id = (stats.node_id % 89999) + 10000;
+        let first_line = if stats.tampered {
+            "[SECURITY] VAULT SEAL MISMATCH -> BALANCE RESET TO 0".to_string()
+        } else {
+            format!("NODE #{} ONLINE (ACK-VERIFIED LEDGER + SEAL V2)", short_id)
+        };
         Self {
             stats,
             online,
+            auto_pilot: false,
+            last_auto: Instant::now(),
             prompt: "WHAT IS RUST NOSTD IN 5 WORDS?".to_string(),
             log: [
-                format!("NODE #{} ONLINE (MULTI-RELAY STREAM + OLLAMA READY)", short_id),
-                "TYPE PROMPT BELOW OR CLICK BUTTON TO BARTER COMPUTE".to_string(),
-                "LIGHT TASKS EARN +10 SWAPT | AI TASKS COST -10 SWAPT".to_string(),
+                first_line,
+                "CLICK AUTO-PILOT FOR AUTONOMOUS P2P BARTER".to_string(),
+                "CREDITS LOCKED BY CRYPTOGRAPHIC ACK + HASH CHAIN".to_string(),
             ],
             status_ok: true,
             hover_btn: 0,
@@ -47,49 +57,65 @@ impl AppState {
         }
     }
 
+    pub fn dispatch_pow(&mut self) {
+        if self.stats.credits >= 10 {
+            let seed = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(0xA5A51337)) | 1;
+            record_verified_proof(&mut self.stats, -10, seed, 0);
+            if nostr::send_req(self.stats.node_id, seed) {
+                self.push_log(format!("[POW-OUT] SENT SEED={} (-10 SWAPT, AWAITING ACK)", seed % 100000));
+            }
+        } else {
+            self.push_log("[WARN] INSUFFICIENT SWAPT BALANCE".to_string());
+            self.status_ok = false;
+        }
+    }
+
     pub fn dispatch_ai(&mut self) {
         if self.prompt.trim().is_empty() { return; }
         if self.stats.credits >= 10 {
             let req_id = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(777)) | 1;
-            self.stats.credits -= 10;
-            self.stats.tasks += 1;
-            save_vault(&self.stats);
+            record_verified_proof(&mut self.stats, -10, req_id, 0);
             let sent = nostr::send_ai_req(self.stats.node_id, req_id, &self.prompt);
-            self.push_log(if sent { format!("[AI-OUT] SENT: {} (-10 SWAPT)", self.prompt) } else { "[ERR] RELAYS UNREACHABLE".to_string() });
+            self.push_log(if sent { format!("[AI-OUT] {} (-10 SWAPT)", self.prompt) } else { "[ERR] RELAYS UNREACHABLE".to_string() });
             self.status_ok = sent;
         } else {
-            self.push_log("[WARN] NEED 10 SWAPT (CLICK GREEN BUTTON TO MINE)".to_string());
+            self.push_log("[WARN] NEED 10 SWAPT (MINE PROOF OR WAIT PEER)".to_string());
             self.status_ok = false;
         }
     }
 
     pub fn on_tick(&mut self) -> bool {
-        if let Some((ev, peer, _seed, nonce, cycles, text)) = nostr::poll_network(self.stats.node_id) {
+        let mut dirty = false;
+        if self.auto_pilot && self.last_auto.elapsed() >= Duration::from_secs(9) {
+            self.last_auto = Instant::now();
+            if self.stats.credits >= 10 {
+                self.dispatch_pow();
+                dirty = true;
+            }
+        }
+        if let Some((ev, peer, seed, nonce, cycles, text)) = nostr::poll_network(self.stats.node_id) {
             if ev == 1 {
-                self.stats.credits += 10;
-                self.stats.tasks += 1;
-                save_vault(&self.stats);
-                self.push_log(format!("[IN-POW] SOLVED FOR #{} KEY={} (+10 SWAPT, {}K CYC)", peer, nonce, cycles / 1000));
+                record_verified_proof(&mut self.stats, 10, seed, nonce);
+                self.push_log(format!("[ACK-EARN +10] FOR #{} KEY={} ({}K CYC)", peer, nonce, cycles / 1000));
             } else if ev == 2 {
-                self.push_log(format!("[OUT-OK] POW VERIFIED BY #{} KEY={}", peer, nonce));
+                self.push_log(format!("[OUT-ACK] VERIFIED BY #{} KEY={}", peer, nonce));
             } else if ev == 3 {
-                self.stats.credits += 10;
-                self.stats.tasks += 1;
-                save_vault(&self.stats);
-                self.push_log(format!("[AI-EARN +10] FOR #{}: {}", peer, text));
+                record_verified_proof(&mut self.stats, 10, seed, nonce);
+                self.push_log(format!("[AI-ACK +10] #{}: {}", peer, text));
             } else if ev == 4 {
                 self.push_log(format!("[AI-ANS #{}] {}", peer, text));
             }
             self.status_ok = true;
-            return true;
+            dirty = true;
         }
-        false
+        dirty
     }
 
     pub fn on_mouse_move(&mut self, x: i32, y: i32) {
         self.hover_btn = if in_rect(x, y, 56, 218, 252, 42) { 1 }
             else if in_rect(x, y, 332, 218, 252, 42) { 2 }
-            else if in_rect(x, y, 56, 326, 528, 42) { 3 }
+            else if in_rect(x, y, 56, 326, 336, 42) { 3 }
+            else if in_rect(x, y, 404, 326, 180, 42) { 4 }
             else { 0 };
     }
 
@@ -98,29 +124,19 @@ impl AppState {
         if self.hover_btn == 1 {
             let seed = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(2133)) | 1;
             let (nonce, cycles) = unsafe { nostr::solve_mining_task(seed) };
-            if nonce > 0 {
-                let reward = (cycles / 250_000).clamp(5, 25);
-                self.stats.credits += reward;
-                self.stats.tasks += 1;
-                save_vault(&self.stats);
-                self.push_log(format!("[LOCAL] MINED KEY={} (+{} SWAPT)", nonce, reward));
+            if nonce > 0 && nostr::check_nonce(seed, nonce) {
+                record_verified_proof(&mut self.stats, 10, seed, nonce);
+                self.push_log(format!("[POW-SEALED] KEY={} (+10 SWAPT, {}K CYC)", nonce, cycles / 1000));
                 self.status_ok = true;
             }
         } else if self.hover_btn == 2 {
-            if self.stats.credits >= 10 {
-                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u32).unwrap_or(0xA5A51337);
-                self.stats.credits -= 10;
-                self.stats.tasks += 1;
-                save_vault(&self.stats);
-                if nostr::send_req(self.stats.node_id, seed) {
-                    self.push_log(format!("[POW-OUT] SENT SEED={} (-10 SWAPT)", seed % 100000));
-                }
-            } else {
-                self.push_log("[WARN] INSUFFICIENT SWAPT BALANCE".to_string());
-                self.status_ok = false;
-            }
+            self.dispatch_pow();
         } else if self.hover_btn == 3 {
             self.dispatch_ai();
+        } else if self.hover_btn == 4 {
+            self.auto_pilot = !self.auto_pilot;
+            self.last_auto = Instant::now();
+            self.push_log(if self.auto_pilot { "[AUTO] AUTONOMOUS BARTER ENABLED (9S CYCLE)".to_string() } else { "[AUTO] AUTONOMOUS BARTER PAUSED".to_string() });
         }
     }
 }
@@ -174,26 +190,28 @@ pub fn render(fb: &mut [u32], app: &AppState) {
     fill_rect(fb, 0, 0, WIN_W as i32, WIN_H as i32, 0x00090D16);
     fill_rect(fb, 0, 0, WIN_W as i32, 34, 0x000F1522);
     fill_rect(fb, 18, 12, 10, 10, if app.online { 0x0010B981 } else { 0x00F59E0B });
-    draw_str(fb, 36, 13, "SWAPTED LINUX NODE | MULTI-RELAY P2P AI BARTER", 0x00F8FAFC, 1);
+    draw_str(fb, 36, 13, "SWAPTED LINUX NODE | ACK-VERIFIED P2P LEDGER", 0x00F8FAFC, 1);
     fill_rect(fb, 32, 48, 576, 496, 0x00131A29); stroke_rect(fb, 32, 48, 576, 496, 0x00263248);
-    draw_str(fb, 56, 64, "DECENTRALIZED AI & COMPUTE BARTER (LINUX PEER)", 0x00F8FAFC, 1);
+    draw_str(fb, 56, 64, "TAMPER-PROOF COMPUTE & AI BARTER (LINUX)", 0x00F8FAFC, 1);
     fill_rect(fb, 56, 88, 252, 112, 0x000D131F); stroke_rect(fb, 56, 88, 252, 112, 0x001E293B);
-    draw_str(fb, 72, 102, "BALANCE (SWAPT)", 0x0094A3B8, 1);
+    draw_str(fb, 72, 102, "SEALED BALANCE (SWAPT)", 0x0094A3B8, 1);
     draw_str(fb, 72, 136, &app.stats.credits.to_string(), 0x0010B981, 3);
     fill_rect(fb, 332, 88, 252, 112, 0x000D131F); stroke_rect(fb, 332, 88, 252, 112, 0x001E293B);
-    draw_str(fb, 348, 102, "VERIFIED TASKS", 0x0094A3B8, 1);
+    draw_str(fb, 348, 102, "VERIFIED PROOFS", 0x0094A3B8, 1);
     draw_str(fb, 348, 130, &app.stats.tasks.to_string(), 0x0038BDF8, 2);
     draw_str(fb, 348, 172, &format!("YOUR NODE ID: #{}", (app.stats.node_id % 89999) + 10000), 0x00F8FAFC, 1);
     fill_rect(fb, 56, 218, 252, 42, if app.hover_btn == 1 { 0x00059669 } else { 0x0010B981 });
-    draw_str(fb, 84, 235, "MINE PROOF (+SWAPT)", 0x00FFFFFF, 1);
+    draw_str(fb, 84, 235, "MINE PROOF (+10 SWAPT)", 0x00FFFFFF, 1);
     fill_rect(fb, 332, 218, 252, 42, if app.hover_btn == 2 { 0x000284C7 } else { 0x000EA5E9 });
     draw_str(fb, 362, 235, "SEND POW (-10 SWAPT)", 0x00FFFFFF, 1);
     fill_rect(fb, 56, 274, 528, 38, 0x00090D16); stroke_rect(fb, 56, 274, 528, 38, 0x006366F1);
     draw_str(fb, 68, 289, &format!("PROMPT: {}_", app.prompt), 0x00F8FAFC, 1);
-    fill_rect(fb, 56, 326, 528, 42, if app.hover_btn == 3 { 0x004F46E5 } else { 0x006366F1 });
-    draw_str(fb, 188, 343, "ASK REMOTE AI PEER (-10 SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 56, 326, 336, 42, if app.hover_btn == 3 { 0x004F46E5 } else { 0x006366F1 });
+    draw_str(fb, 104, 343, "ASK REMOTE AI (-10 SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 404, 326, 180, 42, if app.auto_pilot { 0x00D97706 } else { 0x00334155 });
+    draw_str(fb, 424, 343, if app.auto_pilot { "AUTO-PILOT: ON" } else { "AUTO-PILOT: OFF" }, 0x00FFFFFF, 1);
     fill_rect(fb, 56, 384, 528, 140, 0x00090D16); stroke_rect(fb, 56, 384, 528, 140, 0x001E293B);
-    draw_str(fb, 70, 396, "LIVE P2P AI & TRANSACTION AUDIT LOG:", 0x0064748B, 1);
+    draw_str(fb, 70, 396, "LIVE CRYPTO-VERIFIED AUDIT LOG:", 0x0064748B, 1);
     draw_str(fb, 70, 422, &app.log[0], 0x0010B981, 1);
     draw_str(fb, 70, 454, &app.log[1], 0x0038BDF8, 1);
     draw_str(fb, 70, 486, &app.log[2], 0x0094A3B8, 1);

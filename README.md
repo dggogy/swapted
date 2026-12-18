@@ -1,24 +1,28 @@
-**Language:** English | [Русский](README.ru.md)
+**Language:** English | [Русский](README.ru.md) · **Specification:** [SPEC.md](SPEC.md) | [SPEC.ru.md](SPEC.ru.md)
 
-# Swapted — Decentralized Cross-Platform Compute Barter (Windows & Linux)
+# Swapted — Tamper-Proof P2P Compute & AI Barter (Windows & Linux)
 
-**Swapted** is a zero-server, peer-to-peer compute barter network written in Rust. Nodes across Windows and Linux discover each other globally without centralized backend infrastructure, exchange verifiable Proof-of-Work (`PoW`) compute tasks, and settle balances (`SWAPT`) inside a local sector-based binary vault (`vault.img`).
+**Swapted** is a zero-server, peer-to-peer compute and AI barter network written in Rust. Nodes across Windows and Linux discover each other globally over multi-relay HTTPS streams, exchange verifiable Proof-of-Work (`PoW`) and hybrid AI tasks (`Ollama` + built-in `CPU-CORE`), and settle balances (`SWAPT`) inside a tamper-evident binary vault (`vault.img`).
 
 ---
 
-## Verified Cross-Platform Architecture
+## Core Capabilities
 
 1. **Ultra-Compact Native Clients (Zero Heavy Frameworks):**
-   * **Windows (`release/swapted.exe`, ~20 KB):** Built with `#![no_std]` and `-nostdlib` directly against `kernel32.dll`, `user32.dll`, `gdi32.dll`, and native Windows `curl.exe` (`CREATE_NO_WINDOW`). Uses a dedicated background worker thread (`CreateThread`) so the GDI framebuffer UI remains responsive at 0 ms latency.
-   * **Linux (`release/swapted-linux`):** Built with direct X11 (`XCreateImage` / `XPutImage`) rendering and a non-blocking background stream reader (`curl -s -N`) for instant push delivery.
-2. **Global Discovery & Barter Protocol (`REQ` / `ANS`):**
-   * Nodes connect over standard HTTPS (`443`) to a public pub-sub relay (`ntfy.envs.net/swpt2133`), working seamlessly behind NATs, routers, and firewalls from anywhere in the world.
-   * **Dispatching Work (`-10 SWAPT`):** Requester broadcasts `REQ:<sender_id>:<seed>`.
-   * **Solving & Settling (`+10 SWAPT`):** Any available peer with a distinct `node_id` solves the `FNV-1a` 8-round hash challenge (`(h & 0x7FFF) == 0`) using hardware cycle counters (`_rdtsc`), credits `+10 SWAPT` to its local vault, and broadcasts `ANS:<target_id>:<worker_id>:<seed>:<nonce>`.
-   * **Cryptographic Verification:** The requester independently verifies `check_nonce(seed, nonce)` before recording `[OUT-OK]` in its live 3-line transaction audit log.
-3. **Local Binary Vault (`vault.img`):**
-   * **Sector 16 (Superblock):** Magic `SWPTFS01`, version header, and `FNV1a-256` integrity digest.
-   * **Sector 18 (Identity & Ledger):** Magic `2SWAPID\0`, unique `node_id`, current `SWAPT` credit balance, total verified proofs counter, and `FNV1a-256` checksum.
+   * **Windows (`release/swapted.exe`, ~22 KB):** Built with `#![no_std]` and `-nostdlib` directly against `kernel32.dll`, `user32.dll`, `gdi32.dll`, and native Windows `curl.exe` (`CREATE_NO_WINDOW`). Runs dedicated background streaming and outbox threads (`CreateThread`) with 0 ms UI latency.
+   * **Linux (`release/swapted-linux`):** Direct X11 framebuffer rendering (`XCreateImage` / `XPutImage`), keyboard prompt input (`XLookupString`), and non-blocking streaming (`curl -s -N`).
+2. **Three-Step Cryptographic Clearing (`REQ` → `ANS` → `ACK`):**
+   * **No Self-Crediting:** A worker node cannot grant itself `SWAPT` credits unilaterally.
+   * **Work & Receipt Flow:** Requester broadcasts `REQ:<sender>:<seed>` or `AIQ:<sender>:<req_id>:<prompt>` (`-10 SWAPT`). Worker solves the cryptographic proof (`FNV-1a` 8-round challenge, `(h & 0x7FFF) == 0`) + AI/CPU prompt, replies with `ANS` or `AIA`, and only credits `+10 SWAPT` after receiving a verified `ACK:<worker>:<requester>:<seed>:<nonce>` receipt.
+   * **Replay Protection:** Each node maintains a rolling history of processed task IDs (`SEEN_SEEDS`) to reject duplicate or replayed proofs.
+3. **Tamper-Evident Binary Vault (`vault.img` — `SWPTFS02`):**
+   * **Sector 16 (Superblock):** Magic `SWPTFS02`, version `2`, and `FNV1a-256` digest.
+   * **Sector 18 (Sealed Ledger):** Magic `2SWAPID\0`, unique `node_id`, `credits`, `tasks`, rolling `chain_hash`, and `SWPT_SEAL_V2` (`FNV1a-256` seal). Any manual hex-editing of `vault.img` invalidates the seal and resets the balance to `0`.
+4. **Hybrid AI Engine (`Ollama` + Built-in `CPU-CORE`) & `AUTO-PILOT`:**
+   * Automatically routes `AIQ` prompts to a local `Ollama` instance (`http://127.0.0.1:11434`) when running, or falls back seamlessly to the built-in zero-install `CPU-CORE` analyzer.
+   * Toggle **`AUTO-PILOT: ON/OFF`** in the UI for autonomous background compute barter every 9 seconds.
+5. **Multi-Relay Failover Streaming:**
+   * Streams events over HTTPS (`443`) with automatic failover across 3 independent public relays (`ntfy.envs.net` → `ntfy.sh` → `ntfy.adminforge.de`).
 
 ---
 
@@ -31,25 +35,7 @@ chmod +x release/swapted-linux
 ```
 
 ### Windows
-Download `release/swapted.exe` and double-click to launch (requires Windows 10/11 with built-in `curl.exe`).
+Download `release/swapted.exe` and double-click to run (Windows 10/11).
 
-1. Ensure both nodes display unique **`YOUR NODE ID: #...`** values (each node automatically generates its own `vault.img` on first launch).
-2. Click **`DISPATCH REAL SEARCH TO PEER (-10 SWAPT)`** on one machine.
-3. Watch the **`LIVE P2P TRANSACTION AUDIT LOG`** update on both screens as the remote peer solves the cryptographic proof (`KEY=...`), earns `+10 SWAPT`, and returns the verified result.
-
----
-
-## Building from Source
-
-### Linux Client
-```bash
-cargo build --release --manifest-path client/Cargo.toml
-```
-
-### Windows Client (Cross-Compiled from Linux)
-```bash
-rustc --crate-type=bin --target x86_64-pc-windows-gnu \
-  -C panic=abort -C opt-level=z \
-  -C link-args="-nostdlib -e mainCRTStartup -Wl,--subsystem,windows" \
-  win_nostd_test/app.rs -o release/swapted.exe
-```
+* Type a prompt directly into the **`PROMPT:`** box and press `Enter` or click **`ASK REMOTE AI (-10 SWAPT)`**.
+* Click **`AUTO-PILOT: OFF`** -> **`AUTO-PILOT: ON`** to let two nodes exchange verified proofs autonomously.

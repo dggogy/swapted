@@ -25,7 +25,7 @@ struct StartupInfo { cb: u32, res: [usize; 3], x: u32, y: u32, xs: u32, ys: u32,
 #[repr(C)]
 struct ProcInfo { proc_h: isize, thread_h: isize, pid: u32, tid: u32 }
 
-pub struct Stats { pub node_id: u64, pub credits: u64, pub tasks: u64, pub online: bool, pub last_seen_seed: u32 }
+pub struct Stats { pub node_id: u64, pub credits: u64, pub tasks: u64, pub online: bool, pub chain: [u8; 32], pub tampered: bool }
 
 pub static MY_NODE_ID: AtomicU64 = AtomicU64::new(0);
 pub static OUTBOX_TYPE: AtomicU32 = AtomicU32::new(0);
@@ -34,6 +34,11 @@ pub static mut OUTBOX_PROMPT: [u8; 64] = [0; 64];
 pub static mut OUTBOX_PLEN: usize = 0;
 static PENDING_SEED: AtomicU32 = AtomicU32::new(0);
 static PENDING_AI: AtomicU32 = AtomicU32::new(0);
+static EARN_SEED: AtomicU32 = AtomicU32::new(0);
+static EARN_NONCE: AtomicU32 = AtomicU32::new(0);
+static EARN_CYCLES: AtomicU64 = AtomicU64::new(0);
+static mut EARN_TXT: [u8; 64] = [0; 64];
+static mut EARN_TLEN: usize = 0;
 static EV_TYPE: AtomicU32 = AtomicU32::new(0);
 static EV_PEER: AtomicU64 = AtomicU64::new(0);
 static EV_SEED: AtomicU32 = AtomicU32::new(0);
@@ -44,51 +49,64 @@ pub static mut EV_TLEN: usize = 0;
 static NET_OK: AtomicU32 = AtomicU32::new(1);
 
 fn fnv1a_256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    let mut lane = 0u64;
+    let mut out = [0u8; 32]; let mut lane = 0u64;
     while lane < 4 {
         let mut h = 0xcbf29ce484222325u64 ^ lane.wrapping_mul(0x9e3779b97f4a7c15);
-        let mut i = 0;
-        while i < data.len() { h ^= data[i] as u64; h = h.wrapping_mul(0x100000001b3); i += 1; }
-        out[lane as usize * 8..(lane as usize + 1) * 8].copy_from_slice(&h.to_le_bytes());
-        lane += 1;
+        let mut i = 0; while i < data.len() { h ^= data[i] as u64; h = h.wrapping_mul(0x100000001b3); i += 1; }
+        out[lane as usize * 8..(lane as usize + 1) * 8].copy_from_slice(&h.to_le_bytes()); lane += 1;
     }
     out
 }
 
+fn compute_seal(id: u64, cr: u64, tk: u64, ch: &[u8; 32]) -> [u8; 32] {
+    let mut b = [0u8; 68]; b[..12].copy_from_slice(b"SWPT_SEAL_V2");
+    b[12..20].copy_from_slice(&id.to_le_bytes()); b[20..28].copy_from_slice(&cr.to_le_bytes());
+    b[28..36].copy_from_slice(&tk.to_le_bytes()); b[36..68].copy_from_slice(ch);
+    fnv1a_256(&b)
+}
+
+pub unsafe fn record_verified_proof(st: &mut Stats, delta: i64, seed: u32, nonce: u32) {
+    if delta >= 0 { st.credits = st.credits.saturating_add(delta as u64); } else { st.credits = st.credits.saturating_sub((-delta) as u64); }
+    st.tasks += 1;
+    let mut step = [0u8; 56]; step[..32].copy_from_slice(&st.chain);
+    step[32..40].copy_from_slice(&st.node_id.to_le_bytes()); step[40..48].copy_from_slice(&st.credits.to_le_bytes());
+    step[48..52].copy_from_slice(&seed.to_le_bytes()); step[52..56].copy_from_slice(&nonce.to_le_bytes());
+    st.chain = fnv1a_256(&step);
+    save_vault(st);
+}
+
 pub unsafe fn load_vault() -> Stats {
     let h = CreateFileA(b"vault.img\0".as_ptr(), 0xC0000000, 3, 0, 4, 0x80, 0);
-    let mut st = Stats { node_id: ((GetTickCount64() ^ 0x53574150) % 89999) + 10000, credits: 50, tasks: 0, online: true, last_seen_seed: 0 };
+    let nid = ((GetTickCount64() ^ 0x53574150) % 89999) + 10000;
+    let mut st = Stats { node_id: nid, credits: 30, tasks: 0, online: true, chain: fnv1a_256(&nid.to_le_bytes()), tampered: false };
     if h != -1 {
         let mut sec18 = [0u8; 512]; let mut rd = 0u32;
         SetFilePointer(h, 18 * 512, core::ptr::null_mut(), 0);
-        ReadFile(h, sec18.as_mut_ptr(), 512, &mut rd, 0);
-        CloseHandle(h);
+        ReadFile(h, sec18.as_mut_ptr(), 512, &mut rd, 0); CloseHandle(h);
         if rd == 512 && &sec18[0..8] == b"2SWAPID\0" {
             st.node_id = (u64::from_le_bytes([sec18[8],sec18[9],sec18[10],sec18[11],sec18[12],sec18[13],sec18[14],sec18[15]]) % 89999) + 10000;
             st.credits = u64::from_le_bytes([sec18[16],sec18[17],sec18[18],sec18[19],sec18[20],sec18[21],sec18[22],sec18[23]]);
             st.tasks = u64::from_le_bytes([sec18[24],sec18[25],sec18[26],sec18[27],sec18[28],sec18[29],sec18[30],sec18[31]]);
+            st.chain.copy_from_slice(&sec18[32..64]);
+            let exp = compute_seal(st.node_id, st.credits, st.tasks, &st.chain);
+            if &sec18[64..96] != &exp { st.credits = 0; st.tasks = 0; st.chain = fnv1a_256(b"RESET"); st.tampered = true; save_vault(&st); }
             return st;
         }
     }
-    save_vault(&st);
-    st
+    save_vault(&st); st
 }
 
 pub unsafe fn save_vault(st: &Stats) {
     let h = CreateFileA(b"vault.img\0".as_ptr(), 0xC0000000, 3, 0, 4, 0x80, 0);
     if h == -1 { return; }
-    let mut sb = [0u8; 512];
-    sb[0..8].copy_from_slice(b"SWPTFS01"); sb[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let mut sb = [0u8; 512]; sb[0..8].copy_from_slice(b"SWPTFS02"); sb[8..12].copy_from_slice(&2u32.to_le_bytes());
     let sbh = fnv1a_256(&sb[0..32]); sb[32..64].copy_from_slice(&sbh);
-    let mut wr = 0u32;
-    SetFilePointer(h, 16 * 512, core::ptr::null_mut(), 0); WriteFile(h, sb.as_ptr(), 512, &mut wr, 0);
-    let mut sec18 = [0u8; 512];
-    sec18[0..8].copy_from_slice(b"2SWAPID\0"); sec18[8..16].copy_from_slice(&st.node_id.to_le_bytes());
-    sec18[16..24].copy_from_slice(&st.credits.to_le_bytes()); sec18[24..32].copy_from_slice(&st.tasks.to_le_bytes());
-    let h18 = fnv1a_256(&sec18[0..32]); sec18[32..64].copy_from_slice(&h18);
-    SetFilePointer(h, 18 * 512, core::ptr::null_mut(), 0); WriteFile(h, sec18.as_ptr(), 512, &mut wr, 0);
-    CloseHandle(h);
+    let mut wr = 0u32; SetFilePointer(h, 16 * 512, core::ptr::null_mut(), 0); WriteFile(h, sb.as_ptr(), 512, &mut wr, 0);
+    let mut sec18 = [0u8; 512]; sec18[0..8].copy_from_slice(b"2SWAPID\0");
+    sec18[8..16].copy_from_slice(&st.node_id.to_le_bytes()); sec18[16..24].copy_from_slice(&st.credits.to_le_bytes());
+    sec18[24..32].copy_from_slice(&st.tasks.to_le_bytes()); sec18[32..64].copy_from_slice(&st.chain);
+    let seal = compute_seal(st.node_id, st.credits, st.tasks, &st.chain); sec18[64..96].copy_from_slice(&seal);
+    SetFilePointer(h, 18 * 512, core::ptr::null_mut(), 0); WriteFile(h, sec18.as_ptr(), 512, &mut wr, 0); CloseHandle(h);
 }
 
 fn put_u64(dst: &mut [u8], mut v: u64) -> usize {
@@ -129,8 +147,7 @@ unsafe fn run_curl(cmd: &mut [u8], out: Option<&mut [u8]>, wait_ms: u32) -> usiz
             total += n as usize; if total >= buf.len() { break; }
         }
     }
-    TerminateProcess(pi.proc_h, 0);
-    CloseHandle(pi.proc_h); CloseHandle(pi.thread_h); CloseHandle(rd);
+    TerminateProcess(pi.proc_h, 0); CloseHandle(pi.proc_h); CloseHandle(pi.thread_h); CloseHandle(rd);
     total
 }
 
@@ -180,25 +197,28 @@ unsafe fn query_ollama_win(prompt: &[u8], dst: &mut [u8]) -> usize {
     w
 }
 
-unsafe fn process_win_line(line: &[u8], my_id: u64, last_seen: &mut u32) {
+fn is_new_seed(seen: &mut [u32; 64], idx: &mut usize, seed: u32) -> bool {
+    let mut i = 0; while i < 64 { if seen[i] == seed { return false; } i += 1; }
+    seen[*idx % 64] = seed; *idx = idx.wrapping_add(1); true
+}
+
+unsafe fn process_win_line(line: &[u8], my_id: u64, seen: &mut [u32; 64], sidx: &mut usize) {
     if line.len() < 8 { return; }
     if &line[0..4] == b"REQ:" {
         let mut k = 4; let sender = parse_u64(line, &mut k);
         if k < line.len() && line[k] == b':' {
             k += 1; let seed = parse_u64(line, &mut k) as u32;
-            if sender != my_id && seed != 0 && seed != *last_seen && EV_TYPE.load(Ordering::SeqCst) == 0 {
-                *last_seen = seed;
+            if sender != my_id && seed != 0 && is_new_seed(seen, sidx, seed) {
                 let (nonce, cycles) = solve_mining_task(seed);
                 if nonce != 0 {
+                    EARN_SEED.store(seed, Ordering::SeqCst); EARN_NONCE.store(nonce, Ordering::SeqCst);
+                    EARN_CYCLES.store(cycles, Ordering::SeqCst); EARN_TLEN = 0;
                     let mut ans = [0u8; 80]; ans[..4].copy_from_slice(b"ANS:");
                     let mut ap = 4 + put_u64(&mut ans[4..], sender); ans[ap] = b':'; ap += 1;
                     ap += put_u64(&mut ans[ap..], my_id); ans[ap] = b':'; ap += 1;
                     ap += put_u64(&mut ans[ap..], seed as u64); ans[ap] = b':'; ap += 1;
                     ap += put_u64(&mut ans[ap..], nonce as u64);
                     curl_post_all(&ans[..ap]);
-                    EV_PEER.store(sender, Ordering::SeqCst); EV_SEED.store(seed, Ordering::SeqCst);
-                    EV_NONCE.store(nonce, Ordering::SeqCst); EV_CYCLES.store(cycles, Ordering::SeqCst);
-                    EV_TYPE.store(1, Ordering::SeqCst);
                 }
             }
         }
@@ -213,6 +233,12 @@ unsafe fn process_win_line(line: &[u8], my_id: u64, last_seen: &mut u32) {
                     let want = PENDING_SEED.load(Ordering::SeqCst);
                     if target == my_id && worker != my_id && seed == want && check_nonce(seed, nonce) && EV_TYPE.load(Ordering::SeqCst) == 0 {
                         PENDING_SEED.store(0, Ordering::SeqCst);
+                        let mut ack = [0u8; 80]; ack[..4].copy_from_slice(b"ACK:");
+                        let mut ap = 4 + put_u64(&mut ack[4..], worker); ack[ap] = b':'; ap += 1;
+                        ap += put_u64(&mut ack[ap..], my_id); ack[ap] = b':'; ap += 1;
+                        ap += put_u64(&mut ack[ap..], seed as u64); ack[ap] = b':'; ap += 1;
+                        ap += put_u64(&mut ack[ap..], nonce as u64);
+                        curl_post_all(&ack[..ap]);
                         EV_PEER.store(worker, Ordering::SeqCst); EV_SEED.store(seed, Ordering::SeqCst);
                         EV_NONCE.store(nonce, Ordering::SeqCst); EV_TYPE.store(2, Ordering::SeqCst);
                     }
@@ -223,26 +249,24 @@ unsafe fn process_win_line(line: &[u8], my_id: u64, last_seen: &mut u32) {
         let mut k = 4; let sender = parse_u64(line, &mut k);
         if k < line.len() && line[k] == b':' {
             k += 1; let req_id = parse_u64(line, &mut k) as u32;
-            if k < line.len() && line[k] == b':' && sender != my_id && req_id != 0 && req_id != *last_seen && EV_TYPE.load(Ordering::SeqCst) == 0 {
-                *last_seen = req_id;
+            if k < line.len() && line[k] == b':' && sender != my_id && req_id != 0 && is_new_seed(seen, sidx, req_id) {
+                let (nonce, cycles) = solve_mining_task(req_id);
                 let mut reply = [0u8; 64];
                 let mut rlen = query_ollama_win(&line[k + 1..], &mut reply);
                 if rlen == 0 {
                     let fb = b"[WIN-CPU] NO_STD RUST KERNEL ENGINE VERIFIED";
-                    reply[..fb.len()].copy_from_slice(fb);
-                    rlen = fb.len();
+                    reply[..fb.len()].copy_from_slice(fb); rlen = fb.len();
                 }
-                if rlen > 0 {
-                    let mut ans = [0u8; 160]; ans[..4].copy_from_slice(b"AIA:");
-                    let mut ap = 4 + put_u64(&mut ans[4..], sender); ans[ap] = b':'; ap += 1;
-                    ap += put_u64(&mut ans[ap..], my_id); ans[ap] = b':'; ap += 1;
-                    ap += put_u64(&mut ans[ap..], req_id as u64); ans[ap] = b':'; ap += 1;
-                    push_b(&mut ans, &mut ap, &reply[..rlen]);
-                    curl_post_all(&ans[..ap]);
-                    EV_TEXT[..rlen].copy_from_slice(&reply[..rlen]); EV_TLEN = rlen;
-                    EV_PEER.store(sender, Ordering::SeqCst); EV_SEED.store(req_id, Ordering::SeqCst);
-                    EV_TYPE.store(3, Ordering::SeqCst);
-                }
+                EARN_SEED.store(req_id, Ordering::SeqCst); EARN_NONCE.store(nonce, Ordering::SeqCst);
+                EARN_CYCLES.store(cycles, Ordering::SeqCst);
+                EARN_TXT[..rlen].copy_from_slice(&reply[..rlen]); EARN_TLEN = rlen;
+                let mut ans = [0u8; 180]; ans[..4].copy_from_slice(b"AIA:");
+                let mut ap = 4 + put_u64(&mut ans[4..], sender); ans[ap] = b':'; ap += 1;
+                ap += put_u64(&mut ans[ap..], my_id); ans[ap] = b':'; ap += 1;
+                ap += put_u64(&mut ans[ap..], req_id as u64); ans[ap] = b':'; ap += 1;
+                ap += put_u64(&mut ans[ap..], nonce as u64); ans[ap] = b':'; ap += 1;
+                push_b(&mut ans, &mut ap, &reply[..rlen]);
+                curl_post_all(&ans[..ap]);
             }
         }
     } else if &line[0..4] == b"AIA:" {
@@ -251,14 +275,41 @@ unsafe fn process_win_line(line: &[u8], my_id: u64, last_seen: &mut u32) {
             k += 1; let worker = parse_u64(line, &mut k);
             if k < line.len() && line[k] == b':' {
                 k += 1; let req_id = parse_u64(line, &mut k) as u32;
-                let want = PENDING_AI.load(Ordering::SeqCst);
-                if k < line.len() && line[k] == b':' && target == my_id && worker != my_id && req_id == want && EV_TYPE.load(Ordering::SeqCst) == 0 {
-                    PENDING_AI.store(0, Ordering::SeqCst);
-                    let txt = &line[k + 1..];
-                    let tlen = if txt.len() > 64 { 64 } else { txt.len() };
-                    EV_TEXT[..tlen].copy_from_slice(&txt[..tlen]); EV_TLEN = tlen;
-                    EV_PEER.store(worker, Ordering::SeqCst); EV_SEED.store(req_id, Ordering::SeqCst);
-                    EV_TYPE.store(4, Ordering::SeqCst);
+                if k < line.len() && line[k] == b':' {
+                    k += 1; let nonce = parse_u64(line, &mut k) as u32;
+                    let want = PENDING_AI.load(Ordering::SeqCst);
+                    if k < line.len() && line[k] == b':' && target == my_id && worker != my_id && req_id == want && check_nonce(req_id, nonce) && EV_TYPE.load(Ordering::SeqCst) == 0 {
+                        PENDING_AI.store(0, Ordering::SeqCst);
+                        let mut ack = [0u8; 80]; ack[..4].copy_from_slice(b"ACK:");
+                        let mut ap = 4 + put_u64(&mut ack[4..], worker); ack[ap] = b':'; ap += 1;
+                        ap += put_u64(&mut ack[ap..], my_id); ack[ap] = b':'; ap += 1;
+                        ap += put_u64(&mut ack[ap..], req_id as u64); ack[ap] = b':'; ap += 1;
+                        ap += put_u64(&mut ack[ap..], nonce as u64);
+                        curl_post_all(&ack[..ap]);
+                        let txt = &line[k + 1..]; let tlen = if txt.len() > 64 { 64 } else { txt.len() };
+                        EV_TEXT[..tlen].copy_from_slice(&txt[..tlen]); EV_TLEN = tlen;
+                        EV_PEER.store(worker, Ordering::SeqCst); EV_SEED.store(req_id, Ordering::SeqCst);
+                        EV_NONCE.store(nonce, Ordering::SeqCst); EV_TYPE.store(4, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    } else if &line[0..4] == b"ACK:" {
+        let mut k = 4; let target = parse_u64(line, &mut k);
+        if k < line.len() && line[k] == b':' {
+            k += 1; let req_peer = parse_u64(line, &mut k);
+            if k < line.len() && line[k] == b':' {
+                k += 1; let seed = parse_u64(line, &mut k) as u32;
+                if k < line.len() && line[k] == b':' {
+                    k += 1; let nonce = parse_u64(line, &mut k) as u32;
+                    if target == my_id && seed == EARN_SEED.load(Ordering::SeqCst) && nonce == EARN_NONCE.load(Ordering::SeqCst) && check_nonce(seed, nonce) && EV_TYPE.load(Ordering::SeqCst) == 0 {
+                        EARN_SEED.store(0, Ordering::SeqCst);
+                        let tlen = EARN_TLEN;
+                        if tlen > 0 { EV_TEXT[..tlen].copy_from_slice(&EARN_TXT[..tlen]); EV_TLEN = tlen; }
+                        EV_PEER.store(req_peer, Ordering::SeqCst); EV_SEED.store(seed, Ordering::SeqCst);
+                        EV_NONCE.store(nonce, Ordering::SeqCst); EV_CYCLES.store(EARN_CYCLES.load(Ordering::SeqCst), Ordering::SeqCst);
+                        EV_TYPE.store(if tlen > 0 { 3 } else { 1 }, Ordering::SeqCst);
+                    }
                 }
             }
         }
@@ -289,7 +340,8 @@ unsafe extern "system" fn outbox_worker(_: *mut u8) -> u32 {
 }
 
 unsafe extern "system" fn net_worker(_: *mut u8) -> u32 {
-    let mut last_seen = 0u32;
+    let mut seen = [0u32; 64];
+    let mut sidx = 0usize;
     let mut relay_idx = 0usize;
     loop {
         let my_id = MY_NODE_ID.load(Ordering::SeqCst);
@@ -315,7 +367,7 @@ unsafe extern "system" fn net_worker(_: *mut u8) -> u32 {
                     while j < n as usize {
                         let b = buf[j];
                         if b == b'\n' || b == b'\r' {
-                            if alen > 0 { process_win_line(&acc[..alen], my_id, &mut last_seen); alen = 0; }
+                            if alen > 0 { process_win_line(&acc[..alen], my_id, &mut seen, &mut sidx); alen = 0; }
                         } else if alen < 255 { acc[alen] = b; alen += 1; }
                         j += 1;
                     }
@@ -337,7 +389,7 @@ pub unsafe fn connect_mqtt(st: &mut Stats) {
     let mut t2 = 0u32; CreateThread(0, 65536, outbox_worker, core::ptr::null_mut(), 0, &mut t2);
     st.online = true;
 }
-pub unsafe fn mqtt_send_req(st: &mut Stats, seed: u32) { st.last_seen_seed = seed; PENDING_SEED.store(seed, Ordering::SeqCst); OUTBOX_ID.store(seed, Ordering::SeqCst); OUTBOX_TYPE.store(1, Ordering::SeqCst); }
+pub unsafe fn mqtt_send_req(seed: u32) { PENDING_SEED.store(seed, Ordering::SeqCst); OUTBOX_ID.store(seed, Ordering::SeqCst); OUTBOX_TYPE.store(1, Ordering::SeqCst); }
 pub unsafe fn mqtt_send_ai(req_id: u32, prompt: &[u8]) {
     let n = if prompt.len() > 48 { 48 } else { prompt.len() };
     OUTBOX_PROMPT[..n].copy_from_slice(&prompt[..n]); OUTBOX_PLEN = n;
@@ -347,6 +399,8 @@ pub unsafe fn mqtt_poll_event(st: &mut Stats) -> Option<(u8, u64, u32, u32, u64)
     st.online = NET_OK.load(Ordering::SeqCst) != 0;
     let ev = EV_TYPE.swap(0, Ordering::SeqCst);
     if ev == 0 { return None; }
-    if ev == 1 || ev == 3 { st.credits += 10; st.tasks += 1; save_vault(st); }
-    Some((ev as u8, EV_PEER.load(Ordering::SeqCst), EV_SEED.load(Ordering::SeqCst), EV_NONCE.load(Ordering::SeqCst), EV_CYCLES.load(Ordering::SeqCst)))
+    let seed = EV_SEED.load(Ordering::SeqCst);
+    let nonce = EV_NONCE.load(Ordering::SeqCst);
+    if ev == 1 || ev == 3 { record_verified_proof(st, 10, seed, nonce); }
+    Some((ev as u8, EV_PEER.load(Ordering::SeqCst), seed, nonce, EV_CYCLES.load(Ordering::SeqCst)))
 }

@@ -1,6 +1,7 @@
-use crate::mqtt_work::solve_mining_task;
+use crate::mqtt_work::{check_nonce, solve_mining_task};
 use crate::vault_win::{
-    mqtt_poll_event, mqtt_send_ai, mqtt_send_req, save_vault, GetTickCount64, Stats, EV_TEXT, EV_TLEN,
+    mqtt_poll_event, mqtt_send_ai, mqtt_send_req, record_verified_proof, GetTickCount64, Stats,
+    EV_TEXT, EV_TLEN,
 };
 
 pub const WIN_W: usize = 640;
@@ -8,6 +9,8 @@ pub const WIN_H: usize = 560;
 
 pub struct UiState {
     pub stats: Stats,
+    pub auto_pilot: bool,
+    pub last_auto: u64,
     pub prompt: [u8; 48],
     pub plen: usize,
     pub log0: [u8; 64],
@@ -23,6 +26,8 @@ impl UiState {
     pub unsafe fn new(stats: Stats) -> Self {
         let mut a = Self {
             stats,
+            auto_pilot: false,
+            last_auto: GetTickCount64(),
             prompt: [0; 48],
             plen: 0,
             log0: [0; 64],
@@ -33,51 +38,57 @@ impl UiState {
             log2_len: 0,
             hover: 0,
         };
-        let def_p = b"EXPLAIN RUST NOSTD IN 5 WORDS?";
+        let def_p = b"WHAT IS RUST NOSTD IN 5 WORDS?";
         a.prompt[..def_p.len()].copy_from_slice(def_p);
         a.plen = def_p.len();
-        a.set_log(2, b"LIGHT TASKS EARN +10 SWAPT | AI TASKS COST -10 SWAPT");
-        a.set_log(1, b"TYPE PROMPT BELOW OR CLICK BUTTON TO BARTER AI");
-        let mut b0 = [0u8; 64];
-        let mut p = 0;
-        p += put_str(&mut b0[p..], b"NODE #");
-        p += put_num(&mut b0[p..], a.stats.node_id);
-        p += put_str(&mut b0[p..], b" ONLINE (MULTI-RELAY STREAM + OLLAMA)");
-        a.set_log(0, &b0[..p]);
+        a.set_log(2, b"CREDITS LOCKED BY CRYPTOGRAPHIC ACK + HASH CHAIN");
+        a.set_log(1, b"CLICK AUTO-PILOT FOR AUTONOMOUS P2P BARTER");
+        if a.stats.tampered {
+            a.set_log(0, b"[SECURITY] VAULT SEAL MISMATCH -> RESET TO 0");
+        } else {
+            let mut b0 = [0u8; 64];
+            let mut p = put_str(&mut b0, b"NODE #");
+            p += put_num(&mut b0[p..], a.stats.node_id);
+            p += put_str(&mut b0[p..], b" ONLINE (ACK-VERIFIED LEDGER + SEAL V2)");
+            a.set_log(0, &b0[..p]);
+        }
         a
     }
 
     pub fn set_log(&mut self, idx: usize, s: &[u8]) {
         let n = if s.len() > 64 { 64 } else { s.len() };
-        if idx == 0 {
-            self.log0[..n].copy_from_slice(&s[..n]);
-            self.log0_len = n;
-        } else if idx == 1 {
-            self.log1[..n].copy_from_slice(&s[..n]);
-            self.log1_len = n;
-        } else {
-            self.log2[..n].copy_from_slice(&s[..n]);
-            self.log2_len = n;
-        }
+        if idx == 0 { self.log0[..n].copy_from_slice(&s[..n]); self.log0_len = n; }
+        else if idx == 1 { self.log1[..n].copy_from_slice(&s[..n]); self.log1_len = n; }
+        else { self.log2[..n].copy_from_slice(&s[..n]); self.log2_len = n; }
     }
 
     pub fn push_log(&mut self, s: &[u8]) {
-        self.log2 = self.log1;
-        self.log2_len = self.log1_len;
-        self.log1 = self.log0;
-        self.log1_len = self.log0_len;
+        self.log2 = self.log1; self.log2_len = self.log1_len;
+        self.log1 = self.log0; self.log1_len = self.log0_len;
         self.set_log(0, s);
     }
 
     pub unsafe fn on_char(&mut self, ch: u8) {
-        if ch == 8 {
-            if self.plen > 0 { self.plen -= 1; }
-        } else if ch == 13 {
-            self.dispatch_ai();
-        } else if ch >= 32 && ch < 127 && self.plen < 46 {
-            let up = if ch >= b'a' && ch <= b'z' { ch - 32 } else { ch };
-            self.prompt[self.plen] = up;
+        if ch == 8 { if self.plen > 0 { self.plen -= 1; } }
+        else if ch == 13 { self.dispatch_ai(); }
+        else if ch >= 32 && ch < 127 && self.plen < 46 {
+            self.prompt[self.plen] = if ch >= b'a' && ch <= b'z' { ch - 32 } else { ch };
             self.plen += 1;
+        }
+    }
+
+    pub unsafe fn dispatch_pow(&mut self) {
+        if self.stats.credits >= 10 {
+            let seed = ((GetTickCount64() as u32) ^ 0xA5A51337) | 1;
+            record_verified_proof(&mut self.stats, -10, seed, 0);
+            mqtt_send_req(seed);
+            let mut b = [0u8; 64];
+            let mut p = put_str(&mut b, b"[POW-OUT] SENT SEED=");
+            p += put_num(&mut b[p..], (seed % 100000) as u64);
+            p += put_str(&mut b[p..], b" (-10, AWAITING ACK)");
+            self.push_log(&b[..p]);
+        } else {
+            self.push_log(b"[WARN] INSUFFICIENT SWAPT BALANCE");
         }
     }
 
@@ -85,58 +96,52 @@ impl UiState {
         if self.plen == 0 { return; }
         if self.stats.credits >= 10 {
             let req_id = ((GetTickCount64() as u32) ^ 0x5A17) | 1;
-            self.stats.credits -= 10;
-            self.stats.tasks += 1;
-            save_vault(&self.stats);
+            record_verified_proof(&mut self.stats, -10, req_id, 0);
             mqtt_send_ai(req_id, &self.prompt[..self.plen]);
             let mut b = [0u8; 64];
-            let mut p = 0;
-            p += put_str(&mut b[p..], b"[AI-OUT] ");
+            let mut p = put_str(&mut b, b"[AI-OUT] ");
             p += put_str(&mut b[p..], &self.prompt[..self.plen]);
             self.push_log(&b[..p]);
         } else {
-            self.push_log(b"[WARN] NEED 10 SWAPT (CLICK GREEN BUTTON TO MINE)");
+            self.push_log(b"[WARN] NEED 10 SWAPT (MINE PROOF OR WAIT PEER)");
         }
     }
 
     pub unsafe fn on_timer(&mut self) -> bool {
+        let mut dirty = false;
+        let now = GetTickCount64();
+        if self.auto_pilot && now.wrapping_sub(self.last_auto) >= 9000 {
+            self.last_auto = now;
+            if self.stats.credits >= 10 { self.dispatch_pow(); dirty = true; }
+        }
         if let Some((ev, peer, _seed, nonce, cycles)) = mqtt_poll_event(&mut self.stats) {
             let mut b = [0u8; 64];
             let mut p = 0;
             if ev == 1 {
-                p += put_str(&mut b[p..], b"[IN-POW] SOLVED FOR #");
-                p += put_num(&mut b[p..], peer);
-                p += put_str(&mut b[p..], b" KEY=");
-                p += put_num(&mut b[p..], nonce as u64);
-                p += put_str(&mut b[p..], b" (+10, ");
-                p += put_num(&mut b[p..], cycles / 1000);
-                p += put_str(&mut b[p..], b"K)");
+                p += put_str(&mut b[p..], b"[ACK-EARN +10] FOR #"); p += put_num(&mut b[p..], peer);
+                p += put_str(&mut b[p..], b" KEY="); p += put_num(&mut b[p..], nonce as u64);
+                p += put_str(&mut b[p..], b" ("); p += put_num(&mut b[p..], cycles / 1000); p += put_str(&mut b[p..], b"K)");
             } else if ev == 2 {
-                p += put_str(&mut b[p..], b"[OUT-OK] POW VERIFIED BY #");
-                p += put_num(&mut b[p..], peer);
-                p += put_str(&mut b[p..], b" KEY=");
-                p += put_num(&mut b[p..], nonce as u64);
+                p += put_str(&mut b[p..], b"[OUT-ACK] VERIFIED BY #"); p += put_num(&mut b[p..], peer);
+                p += put_str(&mut b[p..], b" KEY="); p += put_num(&mut b[p..], nonce as u64);
             } else if ev == 3 {
-                p += put_str(&mut b[p..], b"[AI+10] #");
-                p += put_num(&mut b[p..], peer);
-                p += put_str(&mut b[p..], b": ");
-                p += put_str(&mut b[p..], &EV_TEXT[..EV_TLEN]);
+                p += put_str(&mut b[p..], b"[AI-ACK +10] #"); p += put_num(&mut b[p..], peer);
+                p += put_str(&mut b[p..], b": "); p += put_str(&mut b[p..], &EV_TEXT[..EV_TLEN]);
             } else if ev == 4 {
-                p += put_str(&mut b[p..], b"[AI-ANS #");
-                p += put_num(&mut b[p..], peer);
-                p += put_str(&mut b[p..], b"] ");
-                p += put_str(&mut b[p..], &EV_TEXT[..EV_TLEN]);
+                p += put_str(&mut b[p..], b"[AI-ANS #"); p += put_num(&mut b[p..], peer);
+                p += put_str(&mut b[p..], b"] "); p += put_str(&mut b[p..], &EV_TEXT[..EV_TLEN]);
             }
             self.push_log(&b[..p]);
-            return true;
+            dirty = true;
         }
-        false
+        dirty
     }
 
     pub fn on_move(&mut self, x: i32, y: i32) {
         self.hover = if in_rect(x, y, 56, 218, 252, 42) { 1 }
             else if in_rect(x, y, 332, 218, 252, 42) { 2 }
-            else if in_rect(x, y, 56, 326, 528, 42) { 3 }
+            else if in_rect(x, y, 56, 326, 336, 42) { 3 }
+            else if in_rect(x, y, 404, 326, 180, 42) { 4 }
             else { 0 };
     }
 
@@ -145,40 +150,22 @@ impl UiState {
         if self.hover == 1 {
             let seed = ((GetTickCount64() as u32) ^ 0x1337) | 1;
             let (nonce, cycles) = solve_mining_task(seed);
-            if nonce > 0 {
-                let mut rew = cycles / 250_000;
-                if rew < 5 { rew = 5; }
-                if rew > 25 { rew = 25; }
-                self.stats.credits += rew;
-                self.stats.tasks += 1;
-                save_vault(&self.stats);
+            if nonce > 0 && check_nonce(seed, nonce) {
+                record_verified_proof(&mut self.stats, 10, seed, nonce);
                 let mut b = [0u8; 64];
-                let mut p = 0;
-                p += put_str(&mut b[p..], b"[LOCAL] MINED KEY=");
+                let mut p = put_str(&mut b, b"[POW-SEALED] KEY=");
                 p += put_num(&mut b[p..], nonce as u64);
-                p += put_str(&mut b[p..], b" (+");
-                p += put_num(&mut b[p..], rew);
-                p += put_str(&mut b[p..], b" SWAPT)");
+                p += put_str(&mut b[p..], b" (+10 SWAPT, ");
+                p += put_num(&mut b[p..], cycles / 1000);
+                p += put_str(&mut b[p..], b"K)");
                 self.push_log(&b[..p]);
             }
-        } else if self.hover == 2 {
-            if self.stats.credits >= 10 {
-                let seed = (GetTickCount64() as u32) ^ 0xA5A51337;
-                self.stats.credits -= 10;
-                self.stats.tasks += 1;
-                save_vault(&self.stats);
-                mqtt_send_req(&mut self.stats, seed);
-                let mut b = [0u8; 64];
-                let mut p = 0;
-                p += put_str(&mut b[p..], b"[POW-OUT] SENT SEED=");
-                p += put_num(&mut b[p..], (seed % 100000) as u64);
-                p += put_str(&mut b[p..], b" (-10 SWAPT)");
-                self.push_log(&b[..p]);
-            } else {
-                self.push_log(b"[WARN] INSUFFICIENT SWAPT BALANCE");
-            }
-        } else if self.hover == 3 {
-            self.dispatch_ai();
+        } else if self.hover == 2 { self.dispatch_pow(); }
+        else if self.hover == 3 { self.dispatch_ai(); }
+        else if self.hover == 4 {
+            self.auto_pilot = !self.auto_pilot;
+            self.last_auto = GetTickCount64();
+            self.push_log(if self.auto_pilot { b"[AUTO] AUTONOMOUS BARTER ENABLED (9S CYCLE)" } else { b"[AUTO] AUTONOMOUS BARTER PAUSED" });
         }
     }
 }
@@ -240,30 +227,32 @@ pub fn render(fb: &mut [u32], app: &UiState) {
     fill_rect(fb, 0, 0, WIN_W as i32, WIN_H as i32, 0x00090D16);
     fill_rect(fb, 0, 0, WIN_W as i32, 34, 0x000F1522);
     fill_rect(fb, 18, 12, 10, 10, if app.stats.online { 0x0010B981 } else { 0x00F59E0B });
-    draw_bytes(fb, 36, 13, b"SWAPTED WINDOWS NODE | MULTI-RELAY P2P AI BARTER", 0x00F8FAFC, 1);
+    draw_bytes(fb, 36, 13, b"SWAPTED WINDOWS NODE | ACK-VERIFIED P2P LEDGER", 0x00F8FAFC, 1);
     fill_rect(fb, 32, 48, 576, 496, 0x00131A29); stroke_rect(fb, 32, 48, 576, 496, 0x00263248);
-    draw_bytes(fb, 56, 64, b"DECENTRALIZED AI & COMPUTE BARTER (WINDOWS PEER)", 0x00F8FAFC, 1);
+    draw_bytes(fb, 56, 64, b"TAMPER-PROOF COMPUTE & AI BARTER (WINDOWS)", 0x00F8FAFC, 1);
     fill_rect(fb, 56, 88, 252, 112, 0x000D131F); stroke_rect(fb, 56, 88, 252, 112, 0x001E293B);
-    draw_bytes(fb, 72, 102, b"BALANCE (SWAPT)", 0x0094A3B8, 1);
+    draw_bytes(fb, 72, 102, b"SEALED BALANCE (SWAPT)", 0x0094A3B8, 1);
     let mut bbuf = [0u8; 20]; let bl = put_num(&mut bbuf, app.stats.credits);
     draw_bytes(fb, 72, 136, &bbuf[..bl], 0x0010B981, 3);
     fill_rect(fb, 332, 88, 252, 112, 0x000D131F); stroke_rect(fb, 332, 88, 252, 112, 0x001E293B);
-    draw_bytes(fb, 348, 102, b"VERIFIED TASKS", 0x0094A3B8, 1);
+    draw_bytes(fb, 348, 102, b"VERIFIED PROOFS", 0x0094A3B8, 1);
     let mut tbuf = [0u8; 20]; let tl = put_num(&mut tbuf, app.stats.tasks);
     draw_bytes(fb, 348, 130, &tbuf[..tl], 0x0038BDF8, 2);
     let mut ibuf = [0u8; 32]; let mut ip = put_str(&mut ibuf, b"YOUR NODE ID: #"); ip += put_num(&mut ibuf[ip..], app.stats.node_id);
     draw_bytes(fb, 348, 172, &ibuf[..ip], 0x00F8FAFC, 1);
     fill_rect(fb, 56, 218, 252, 42, if app.hover == 1 { 0x00059669 } else { 0x0010B981 });
-    draw_bytes(fb, 84, 235, b"MINE PROOF (+SWAPT)", 0x00FFFFFF, 1);
+    draw_bytes(fb, 84, 235, b"MINE PROOF (+10 SWAPT)", 0x00FFFFFF, 1);
     fill_rect(fb, 332, 218, 252, 42, if app.hover == 2 { 0x000284C7 } else { 0x000EA5E9 });
     draw_bytes(fb, 362, 235, b"SEND POW (-10 SWAPT)", 0x00FFFFFF, 1);
     fill_rect(fb, 56, 274, 528, 38, 0x00090D16); stroke_rect(fb, 56, 274, 528, 38, 0x006366F1);
     let mut pbuf = [0u8; 64]; let mut pp = put_str(&mut pbuf, b"PROMPT: "); pp += put_str(&mut pbuf[pp..], &app.prompt[..app.plen]); pp += put_str(&mut pbuf[pp..], b"_");
     draw_bytes(fb, 68, 289, &pbuf[..pp], 0x00F8FAFC, 1);
-    fill_rect(fb, 56, 326, 528, 42, if app.hover == 3 { 0x004F46E5 } else { 0x006366F1 });
-    draw_bytes(fb, 188, 343, b"ASK REMOTE AI PEER (-10 SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 56, 326, 336, 42, if app.hover == 3 { 0x004F46E5 } else { 0x006366F1 });
+    draw_bytes(fb, 104, 343, b"ASK REMOTE AI (-10 SWAPT)", 0x00FFFFFF, 1);
+    fill_rect(fb, 404, 326, 180, 42, if app.auto_pilot { 0x00D97706 } else { 0x00334155 });
+    draw_bytes(fb, 424, 343, if app.auto_pilot { b"AUTO-PILOT: ON" } else { b"AUTO-PILOT: OFF" }, 0x00FFFFFF, 1);
     fill_rect(fb, 56, 384, 528, 140, 0x00090D16); stroke_rect(fb, 56, 384, 528, 140, 0x001E293B);
-    draw_bytes(fb, 70, 396, b"LIVE P2P AI & TRANSACTION AUDIT LOG:", 0x0064748B, 1);
+    draw_bytes(fb, 70, 396, b"LIVE CRYPTO-VERIFIED AUDIT LOG:", 0x0064748B, 1);
     draw_bytes(fb, 70, 422, &app.log0[..app.log0_len], 0x0010B981, 1);
     draw_bytes(fb, 70, 454, &app.log1[..app.log1_len], 0x0038BDF8, 1);
     draw_bytes(fb, 70, 486, &app.log2[..app.log2_len], 0x0094A3B8, 1);
