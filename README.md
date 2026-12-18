@@ -1,50 +1,52 @@
-# Swapted — Децентрализованный кроссплатформенный бартер вычислений (Windows и Linux)
+**Language:** English | [Русский](README.ru.md)
 
-**Swapted** — это P2P-сеть взаимного обмена вычислительными ресурсами на языке Rust **без собственных центральных серверов**. Узлы на Windows и Linux автоматически находят друг друга из любой точки мира, обмениваются проверяемыми криптографическими задачами (`Proof-of-Work`) и ведут взаиморасчёты в токенах `SWAPT` внутри локального бинарного сейфа (`vault.img`).
+# Swapted — Decentralized Cross-Platform Compute Barter (Windows & Linux)
 
----
-
-## Как устроена рабочая связка Windows ↔ Linux
-
-1. **Ультракомпактные нативные клиенты (без тяжёлых фреймворков):**
-   * **Windows (`release/swapted.exe`, ~20 КБ):** скомпилирован в режиме `#![no_std]` и `-nostdlib` напрямую поверх системных библиотек `kernel32.dll`, `user32.dll`, `gdi32.dll` и встроенного в Windows 10/11 `curl.exe` (`CREATE_NO_WINDOW`). Сетевой обмен вынесен в отдельный фоновый поток (`CreateThread`), поэтому интерфейс GDI работает с нулевой задержкой.
-   * **Linux (`release/swapted-linux`):** прямой рендеринг буфера кадра через `X11` (`XCreateImage` / `XPutImage`) и неблокирующий фоновый потоковый приём событий (`curl -s -N`) в реальном времени.
-2. **Глобальное обнаружение узлов и протокол бартера (`REQ` / `ANS`):**
-   * Оба клиента работают поверх стандартного HTTPS (`443`) через открытый pub-sub релей (`ntfy.envs.net/swpt2133`), благодаря чему узлы видят друг друга за любыми домашними роутерами, NAT и файрволами в любой точке планеты.
-   * **Отправка задачи (`-10 SWAPT`):** заказчик публикует запрос `REQ:<sender_id>:<seed>`.
-   * **Решение и начисление (`+10 SWAPT`):** свободный узел с другим `node_id` подбирает ключ `nonce` для 8-раундовой хеш-функции `FNV-1a` (`(h & 0x7FFF) == 0`) с замером тактов процессора (`_rdtsc`), начисляет `+10 SWAPT` в свой локальный сейф и отправляет ответ `ANS:<target_id>:<worker_id>:<seed>:<nonce>`.
-   * **Криптографическая проверка:** заказчик проверяет `check_nonce(seed, nonce)` и фиксирует подтверждённую сделку `[OUT-OK]` в живом 3-строчном журнале аудита (`LIVE P2P TRANSACTION AUDIT LOG`).
-3. **Локальный бинарный сейф (`vault.img`):**
-   * **Сектор 16 (Суперблок):** сигнатура `SWPTFS01`, версия формата и контрольная сумма `FNV1a-256`.
-   * **Сектор 18 (Идентификатор и баланс узла):** сигнатура `2SWAPID\0`, уникальный `node_id`, текущий баланс `SWAPT`, счётчик подтверждённых доказательств и контрольная сумма `FNV1a-256`.
+**Swapted** is a zero-server, peer-to-peer compute barter network written in Rust. Nodes across Windows and Linux discover each other globally without centralized backend infrastructure, exchange verifiable Proof-of-Work (`PoW`) compute tasks, and settle balances (`SWAPT`) inside a local sector-based binary vault (`vault.img`).
 
 ---
 
-## Быстрый запуск
+## Verified Cross-Platform Architecture
 
-### На Linux
+1. **Ultra-Compact Native Clients (Zero Heavy Frameworks):**
+   * **Windows (`release/swapted.exe`, ~20 KB):** Built with `#![no_std]` and `-nostdlib` directly against `kernel32.dll`, `user32.dll`, `gdi32.dll`, and native Windows `curl.exe` (`CREATE_NO_WINDOW`). Uses a dedicated background worker thread (`CreateThread`) so the GDI framebuffer UI remains responsive at 0 ms latency.
+   * **Linux (`release/swapted-linux`):** Built with direct X11 (`XCreateImage` / `XPutImage`) rendering and a non-blocking background stream reader (`curl -s -N`) for instant push delivery.
+2. **Global Discovery & Barter Protocol (`REQ` / `ANS`):**
+   * Nodes connect over standard HTTPS (`443`) to a public pub-sub relay (`ntfy.envs.net/swpt2133`), working seamlessly behind NATs, routers, and firewalls from anywhere in the world.
+   * **Dispatching Work (`-10 SWAPT`):** Requester broadcasts `REQ:<sender_id>:<seed>`.
+   * **Solving & Settling (`+10 SWAPT`):** Any available peer with a distinct `node_id` solves the `FNV-1a` 8-round hash challenge (`(h & 0x7FFF) == 0`) using hardware cycle counters (`_rdtsc`), credits `+10 SWAPT` to its local vault, and broadcasts `ANS:<target_id>:<worker_id>:<seed>:<nonce>`.
+   * **Cryptographic Verification:** The requester independently verifies `check_nonce(seed, nonce)` before recording `[OUT-OK]` in its live 3-line transaction audit log.
+3. **Local Binary Vault (`vault.img`):**
+   * **Sector 16 (Superblock):** Magic `SWPTFS01`, version header, and `FNV1a-256` integrity digest.
+   * **Sector 18 (Identity & Ledger):** Magic `2SWAPID\0`, unique `node_id`, current `SWAPT` credit balance, total verified proofs counter, and `FNV1a-256` checksum.
+
+---
+
+## Quick Start
+
+### Linux
 ```bash
 chmod +x release/swapted-linux
 ./release/swapted-linux
 ```
 
-### На Windows
-Скачайте `release/swapted.exe` и запустите двойным кликом (требуется Windows 10/11 со встроенным `curl.exe`).
+### Windows
+Download `release/swapted.exe` and double-click to launch (requires Windows 10/11 with built-in `curl.exe`).
 
-1. Убедитесь, что у обоих узлов отображаются разные номера **`YOUR NODE ID: #...`** (при первом запуске каждый узел автоматически создаёт собственный `vault.img`).
-2. Нажмите синюю кнопку **`DISPATCH REAL SEARCH TO PEER (-10 SWAPT)`** на любом из компьютеров.
-3. Наблюдайте за обновлением блока **`LIVE P2P TRANSACTION AUDIT LOG`** на обоих экранах: удалённый узел найдёт ключ (`KEY=...`), зачислит себе `+10 SWAPT` и вернёт проверенный результат.
+1. Ensure both nodes display unique **`YOUR NODE ID: #...`** values (each node automatically generates its own `vault.img` on first launch).
+2. Click **`DISPATCH REAL SEARCH TO PEER (-10 SWAPT)`** on one machine.
+3. Watch the **`LIVE P2P TRANSACTION AUDIT LOG`** update on both screens as the remote peer solves the cryptographic proof (`KEY=...`), earns `+10 SWAPT`, and returns the verified result.
 
 ---
 
-## Сборка из исходников
+## Building from Source
 
-### Клиент для Linux
+### Linux Client
 ```bash
 cargo build --release --manifest-path client/Cargo.toml
 ```
 
-### Клиент для Windows (кросс-компиляция из Linux)
+### Windows Client (Cross-Compiled from Linux)
 ```bash
 rustc --crate-type=bin --target x86_64-pc-windows-gnu \
   -C panic=abort -C opt-level=z \
