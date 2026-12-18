@@ -102,7 +102,7 @@ mod platform {
                         render(&mut fb, &app);
                         XPutImage(dpy, win, gc, img, 0, 0, 0, 0, WIN_W as u32, WIN_H as u32);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
                     continue;
                 }
                 let mut ev: XEvent = core::mem::zeroed();
