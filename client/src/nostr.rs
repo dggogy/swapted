@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -46,41 +46,59 @@ fn post_ntfy(msg: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn process_line(line: &str, short_id: u64) {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix("REQ:") {
+        let p: Vec<&str> = rest.split(':').collect();
+        if p.len() == 2 {
+            if let (Ok(sender), Ok(seed)) = (p[0].parse::<u64>(), p[1].parse::<u32>()) {
+                if sender != short_id && seed != 0 && seed != LAST_SEEN_SEED.load(Ordering::SeqCst) {
+                    LAST_SEEN_SEED.store(seed, Ordering::SeqCst);
+                    let (nonce, cycles) = unsafe { solve_mining_task(seed) };
+                    if nonce != 0 {
+                        post_ntfy(&format!("ANS:{}:{}:{}:{}", sender, short_id, seed, nonce));
+                        EVENTS.lock().unwrap().push((1, sender, seed, nonce, cycles));
+                    }
+                }
+            }
+        }
+    } else if let Some(rest) = line.strip_prefix("ANS:") {
+        let p: Vec<&str> = rest.split(':').collect();
+        if p.len() == 4 {
+            if let (Ok(target), Ok(worker), Ok(seed), Ok(nonce)) = (
+                p[0].parse::<u64>(), p[1].parse::<u64>(), p[2].parse::<u32>(), p[3].parse::<u32>()
+            ) {
+                if target == short_id && worker != short_id && seed == LAST_SEEN_SEED.load(Ordering::SeqCst) && check_nonce(seed, nonce) {
+                    LAST_SEEN_SEED.store(0, Ordering::SeqCst);
+                    EVENTS.lock().unwrap().push((2, worker, seed, nonce, 0));
+                }
+            }
+        }
+    }
+}
+
 pub fn ensure_connected(node_id: u64) -> bool {
     if STREAM_STARTED.swap(1, Ordering::SeqCst) == 0 {
         let short_id = (node_id % 89999) + 10000;
         std::thread::spawn(move || loop {
             if let Ok(mut child) = Command::new("curl")
-                .args(["-sN", &ntfy_url("/raw?since=10s")])
+                .args(["-s", "-N", &ntfy_url("/raw?since=10s")])
                 .stdout(Stdio::piped())
                 .spawn()
             {
-                if let Some(stdout) = child.stdout.take() {
-                    for line in BufReader::new(stdout).lines().flatten() {
-                        let line = line.trim();
-                        if let Some(rest) = line.strip_prefix("REQ:") {
-                            let p: Vec<&str> = rest.split(':').collect();
-                            if p.len() == 2 {
-                                if let (Ok(sender), Ok(seed)) = (p[0].parse::<u64>(), p[1].parse::<u32>()) {
-                                    if sender != short_id && seed != 0 && seed != LAST_SEEN_SEED.load(Ordering::SeqCst) {
-                                        LAST_SEEN_SEED.store(seed, Ordering::SeqCst);
-                                        let (nonce, cycles) = unsafe { solve_mining_task(seed) };
-                                        if nonce != 0 {
-                                            post_ntfy(&format!("ANS:{}:{}:{}:{}", sender, short_id, seed, nonce));
-                                            EVENTS.lock().unwrap().push((1, sender, seed, nonce, cycles));
-                                        }
-                                    }
-                                }
-                            }
-                        } else if let Some(rest) = line.strip_prefix("ANS:") {
-                            let p: Vec<&str> = rest.split(':').collect();
-                            if p.len() == 4 {
-                                if let (Ok(target), Ok(worker), Ok(seed), Ok(nonce)) = (
-                                    p[0].parse::<u64>(), p[1].parse::<u64>(), p[2].parse::<u32>(), p[3].parse::<u32>()
-                                ) {
-                                    if target == short_id && worker != short_id && seed == LAST_SEEN_SEED.load(Ordering::SeqCst) && check_nonce(seed, nonce) {
-                                        LAST_SEEN_SEED.store(0, Ordering::SeqCst);
-                                        EVENTS.lock().unwrap().push((2, worker, seed, nonce, 0));
+                if let Some(mut stdout) = child.stdout.take() {
+                    let mut acc = Vec::new();
+                    let mut buf = [0u8; 256];
+                    loop {
+                        match stdout.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                for &b in &buf[..n] {
+                                    if b == b'\n' {
+                                        if let Ok(s) = std::str::from_utf8(&acc) { process_line(s, short_id); }
+                                        acc.clear();
+                                    } else {
+                                        acc.push(b);
                                     }
                                 }
                             }
@@ -89,7 +107,7 @@ pub fn ensure_connected(node_id: u64) -> bool {
                 }
                 let _ = child.wait();
             }
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::thread::sleep(std::time::Duration::from_secs(1));
         });
     }
     true
