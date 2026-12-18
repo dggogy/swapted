@@ -59,7 +59,7 @@ pub fn send_req(node_id: u64, seed: u32) -> bool {
 pub fn poll_network(my_id: u64) -> Option<(u8, u64, u32, u32, u64)> {
     let short_id = (my_id % 89999) + 10000;
     let out = Command::new("curl")
-        .args(["-s", "-m", "3", &ntfy_url("/raw?poll=1&since=30s")])
+        .args(["-s", "-m", "3", &ntfy_url("/raw?poll=1&since=12s")])
         .output()
         .ok()?;
     if !out.status.success() { return None; }
