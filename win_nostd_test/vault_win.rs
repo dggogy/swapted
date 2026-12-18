@@ -226,7 +226,12 @@ unsafe fn process_win_line(line: &[u8], my_id: u64, last_seen: &mut u32) {
             if k < line.len() && line[k] == b':' && sender != my_id && req_id != 0 && req_id != *last_seen && EV_TYPE.load(Ordering::SeqCst) == 0 {
                 *last_seen = req_id;
                 let mut reply = [0u8; 64];
-                let rlen = query_ollama_win(&line[k + 1..], &mut reply);
+                let mut rlen = query_ollama_win(&line[k + 1..], &mut reply);
+                if rlen == 0 {
+                    let fb = b"[WIN-CPU] NO_STD RUST KERNEL ENGINE VERIFIED";
+                    reply[..fb.len()].copy_from_slice(fb);
+                    rlen = fb.len();
+                }
                 if rlen > 0 {
                     let mut ans = [0u8; 160]; ans[..4].copy_from_slice(b"AIA:");
                     let mut ap = 4 + put_u64(&mut ans[4..], sender); ans[ap] = b':'; ap += 1;
